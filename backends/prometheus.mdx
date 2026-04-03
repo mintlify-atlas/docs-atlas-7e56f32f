@@ -1,0 +1,162 @@
+---
+title: "Prometheus"
+description: "Metrics storage backend for the OpenTelemetry Demo. Prometheus receives metrics from the OTel Collector via OTLP HTTP and stores them for Grafana dashboards and PromQL queries."
+---
+
+Prometheus is the metrics backend for the Astronomy Shop demo. The OTel Collector sends all metrics to Prometheus over OTLP HTTP, and Grafana queries Prometheus as its default data source.
+
+<Note>
+  Prometheus is configured with the OTLP receiver enabled. Metrics are pushed by the OTel Collector rather than scraped by Prometheus. The `otlp` section in `prometheus-config.yaml` controls how resource attributes are promoted to Prometheus labels.
+</Note>
+
+## Architecture
+
+```
+Demo services ──┐
+Infrastructure  ├──→ OTel Collector (metrics pipeline) ──→ Prometheus (OTLP HTTP, :9090/api/v1/otlp)
+Span metrics   ─┘                                              ↓
+                                                           Grafana (data source)
+```
+
+The OTel Collector is configured with the `otlp_http/prometheus` exporter:
+
+```yaml
+exporters:
+  otlp_http/prometheus:
+    endpoint: "http://prometheus:9090/api/v1/otlp"
+    tls:
+      insecure: true
+```
+
+The metrics pipeline aggregates data from every receiver before exporting:
+
+```yaml
+service:
+  pipelines:
+    metrics:
+      receivers:
+        - docker_stats
+        - httpcheck/frontend-proxy
+        - hostmetrics
+        - nginx
+        - otlp
+        - postgresql
+        - redis
+        - spanmetrics
+        - kafkametrics
+      processors: [resourcedetection, memory_limiter]
+      exporters: [otlp_http/prometheus, debug]
+```
+
+## Prometheus configuration
+
+`src/prometheus/prometheus-config.yaml` sets a 60-second global scrape interval (aligned with the SDK export interval) and configures the OTLP receiver to promote resource attributes as labels:
+
+```yaml
+global:
+  # Aligned with OTEL_METRIC_EXPORT_INTERVAL
+  scrape_interval: 60s
+
+otlp:
+  keep_identifying_resource_attributes: true
+  promote_resource_attributes:
+    - service.instance.id
+    - service.name
+    - service.namespace
+    - service.version
+    - cloud.availability_zone
+    - cloud.region
+    - deployment.environment.name
+    # Kubernetes resource identification
+    - k8s.cluster.name
+    - k8s.container.name
+    - k8s.deployment.name
+    - k8s.namespace.name
+    - k8s.pod.name
+    # Host resource identification
+    - host.name
+    # PostgreSQL receiver resource attributes
+    - postgresql.database.name
+    - postgresql.schema.name
+    - postgresql.table.name
+    # Kafka receiver resource attributes
+    - kafka.cluster.alias
+    # Span metrics connector deduplication
+    - collector.instance.id
+
+storage:
+  tsdb:
+    out_of_order_time_window: 30m
+```
+
+The `out_of_order_time_window: 30m` setting accommodates late-arriving span metrics produced by the spanmetrics connector.
+
+## Metrics collected
+
+### Application metrics
+
+Services instrument themselves with the OTel SDK and emit metrics via OTLP. These include custom counters, histograms, and gauges specific to each service (for example, recommendation count from the recommendation service).
+
+### Span metrics
+
+The spanmetrics connector in the OTel Collector generates RED metrics (rate, error, duration) from trace spans. These appear in Prometheus as `traces_span_metrics_*` series, broken down by `service.name`, `span.name`, `span.kind`, and `status.code`.
+
+### Infrastructure metrics
+
+| Receiver | Metrics |
+|---|---|
+| `hostmetrics` | CPU utilization, memory usage and limits, disk I/O, filesystem usage, network I/O, process counts, paging, system uptime |
+| `docker_stats` | Container CPU, memory, network, and block I/O |
+| `nginx` | Accepted/handled connections, active connections, total requests (from the image-provider service) |
+| `kafkametrics` | Broker count, topic partition counts, consumer group lag and offset |
+| `postgresql` | Block hits and reads, tuple operations (fetch, return, insert, update, delete), deadlocks, active connections |
+| `redis` | Connected clients, memory usage, commands processed, keyspace hits/misses (from valkey-cart) |
+| `httpcheck/frontend-proxy` | Up/down availability check for the frontend proxy endpoint |
+
+## Example PromQL queries
+
+<CodeGroup>
+
+```promql Request rate by service
+# Requests per second for each service, using span metrics
+rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}[5m])
+```
+
+```promql Error rate by service
+# Error ratio per service
+rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR",span_kind="SPAN_KIND_SERVER"}[5m])
+/ rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}[5m])
+```
+
+```promql P95 latency by service
+# 95th percentile request duration per service
+histogram_quantile(
+  0.95,
+  sum by (le, service_name) (
+    rate(traces_span_metrics_duration_milliseconds_bucket{span_kind="SPAN_KIND_SERVER"}[5m])
+  )
+)
+```
+
+```promql Host CPU utilization
+# Per-CPU core utilization
+system_cpu_utilization{state="user"}
+```
+
+```promql Kafka consumer lag
+# Consumer group lag per partition
+kafka_consumer_group_lag
+```
+
+```promql PostgreSQL deadlocks
+# Deadlocks per database
+postgresql_deadlocks_total
+```
+
+</CodeGroup>
+
+## Accessing Prometheus directly
+
+Prometheus exposes its UI and API via the port defined in `docker-compose.yml`. To query Prometheus directly without going through Grafana, open the Prometheus expression browser and run any PromQL query.
+
+Grafana uses Prometheus as its default data source (UID `webstore-metrics`) and all eight pre-built dashboards pull their data from it. The Prometheus data source in Grafana is configured to link exemplar `trace_id` values back to Jaeger, enabling one-click navigation from a metric data point to its originating trace.

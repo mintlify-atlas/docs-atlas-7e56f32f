@@ -1,0 +1,83 @@
+---
+title: "Architecture overview"
+description: "How the OpenTelemetry Demo (Astronomy Shop) is structured: polyglot microservices communicating via gRPC and HTTP, with Kafka for async messaging and a shared OTel Collector for telemetry."
+---
+
+The OpenTelemetry Demo is a polyglot microservices application simulating an online astronomy equipment shop. It is intentionally built across many programming languages and frameworks to demonstrate how OpenTelemetry instruments real-world, heterogeneous systems.
+
+Services communicate primarily over **gRPC** (using protobuf definitions in `pb/demo.proto`) and **HTTP**. Asynchronous order processing uses **Apache Kafka** as a message broker.
+
+<Note>
+  Every service in the demo exports traces, metrics, and logs to the **OTel Collector** via OTLP (gRPC on port `4317` or HTTP on port `4318`). The collector is the single telemetry egress point for the entire system.
+</Note>
+
+## System layers
+
+### Frontend layer
+
+| Component | Technology | Role |
+|---|---|---|
+| `frontend-proxy` | Envoy | Reverse proxy / API gateway, entry point on port `8080` |
+| `frontend` | TypeScript / Next.js | Web storefront; exposes REST API layer that calls backend gRPC services |
+| `react-native-app` | React Native / Expo | Experimental mobile client (runs outside Docker) |
+
+All external traffic enters through **frontend-proxy** (Envoy) on port `8080`. Envoy routes requests to the frontend, load-generator UI, Grafana, Jaeger, Flagd UI, and the OTel Collector HTTP endpoint.
+
+### Core business services
+
+These services implement the commerce domain. They communicate with each other over gRPC using the proto definitions in `pb/demo.proto`.
+
+| Service | Language | Responsibility |
+|---|---|---|
+| `accounting` | C# (.NET) | Consumes order events from Kafka; writes financial records to PostgreSQL |
+| `ad` | Java | Serves contextual ads via gRPC `AdService.GetAds` |
+| `cart` | C# (.NET) | Manages shopping carts in Valkey/Redis via `CartService` |
+| `checkout` | Go | Orchestrates order placement; calls cart, currency, email, payment, product-catalog, shipping; publishes to Kafka |
+| `currency` | C++ | Currency conversion via `CurrencyService.Convert` |
+| `email` | Ruby | Sends order confirmation emails via `EmailService.SendOrderConfirmation` |
+| `fraud-detection` | Java | Consumes order events from Kafka; detects fraudulent orders |
+| `payment` | JavaScript / Node.js | Processes credit card charges via `PaymentService.Charge` |
+| `product-catalog` | Go | Product listings stored in PostgreSQL via `ProductCatalogService` |
+| `product-reviews` | Python | AI-generated product reviews via `ProductReviewService`; calls the LLM service |
+| `quote` | PHP | Shipping cost estimation via HTTP; called by `shipping` |
+| `recommendation` | Python | Product recommendations via `RecommendationService.ListRecommendations` |
+| `shipping` | Rust | Shipping calculation via `ShippingService`; calls `quote` for estimates |
+
+### Data services
+
+| Service | Technology | Role |
+|---|---|---|
+| `valkey-cart` | Valkey 9 (Redis-compatible) | Session storage for the cart service |
+| `postgresql` | PostgreSQL 17 | Relational storage for accounting records and product catalog |
+| `kafka` | Apache Kafka (KRaft mode) | Message broker connecting checkout → accounting and fraud-detection |
+
+### Platform services
+
+| Service | Technology | Role |
+|---|---|---|
+| `flagd` | Go (OpenFeature flagd) | Feature flag evaluation service (port `8013` for gRPC, `8016` for OFREP) |
+| `flagd-ui` | Elixir / Phoenix | Web UI for managing feature flags |
+| `image-provider` | nginx | Serves product images |
+| `llm` | Python | Mock LLM service (OpenAI-compatible API) used by product-reviews |
+| `load-generator` | Python / Locust | Generates synthetic user traffic; web UI on port `8089` |
+
+### Observability stack
+
+| Component | Role | Default port |
+|---|---|---|
+| `otel-collector` | Central OTLP receiver; routes telemetry to backends | gRPC `4317`, HTTP `4318` |
+| `jaeger` | Distributed trace storage and UI | UI `16686` |
+| `prometheus` | Metrics storage (OTLP receiver enabled) | `9090` |
+| `opensearch` | Log storage (index: `otel-logs`) | `9200` |
+| `grafana` | Dashboards over Prometheus, Jaeger, and OpenSearch | `3000` |
+
+## Explore further
+
+<CardGroup cols={2}>
+  <Card title="Service catalog" icon="list" href="/architecture/services">
+    Full list of all services grouped by category, with languages, ports, and key dependencies.
+  </Card>
+  <Card title="Data flow & communication" icon="arrow-right-arrow-left" href="/architecture/data-flow">
+    How requests, Kafka messages, and telemetry move through the system end to end.
+  </Card>
+</CardGroup>

@@ -1,0 +1,109 @@
+---
+title: "Docker Compose Deployment"
+description: "Deploy the OpenTelemetry Astronomy Shop locally using Docker Compose."
+---
+
+## Prerequisites
+
+- **Docker Desktop** with Docker Compose v2.0.0 or later
+- **Git**
+- **Make**
+- At least **6 GB of RAM** allocated to Docker
+
+## Steps
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/open-telemetry/opentelemetry-demo.git
+    cd opentelemetry-demo
+    ```
+  </Step>
+
+  <Step title="Start all services">
+    Use the `make start` shortcut or call Docker Compose directly:
+
+    <CodeGroup>
+
+    ```bash make
+    make start
+    ```
+
+    ```bash docker compose
+    docker compose --env-file .env --env-file .env.override up --force-recreate --remove-orphans --detach
+    ```
+
+    </CodeGroup>
+
+    The stack brings up all demo services, the OpenTelemetry Collector, and the full observability backend (Jaeger, Grafana, Prometheus, OpenSearch).
+  </Step>
+
+  <Step title="Access the demo">
+    Open `http://localhost:8080` in your browser. The load generator starts automatically and sends synthetic traffic to the storefront.
+  </Step>
+</Steps>
+
+## Port mappings
+
+The Envoy frontend proxy (`frontend-proxy`) is the only service that binds to host ports:
+
+| Host port | Purpose |
+|---|---|
+| `8080` | All demo UIs and the webstore (via Envoy) |
+| `10000` | Envoy admin interface |
+
+All other service ports are exposed only within the internal `opentelemetry-demo` Docker network.
+
+## Environment variable customization
+
+Configuration is driven by two files read at startup:
+
+- `.env` — Default values committed to the repository
+- `.env.override` — Your local overrides (not committed; create it yourself)
+
+Key variables in `.env`:
+
+| Variable | Default | Description |
+|---|---|---|
+| `IMAGE_NAME` | `ghcr.io/open-telemetry/demo` | Base image registry and name |
+| `IMAGE_VERSION` | `2.2.0` | Pinned image version for cache pulls |
+| `DEMO_VERSION` | `latest` | Tag applied to all service images |
+| `OTEL_COLLECTOR_HOST` | `otel-collector` | Hostname of the collector inside the network |
+| `OTEL_COLLECTOR_PORT_GRPC` | `4317` | Collector gRPC port |
+| `OTEL_COLLECTOR_PORT_HTTP` | `4318` | Collector HTTP port |
+| `OTEL_RESOURCE_ATTRIBUTES` | `service.namespace=opentelemetry-demo,service.version=...` | Resource attributes attached to all telemetry |
+| `LOCUST_USERS` | `5` | Number of simulated users in the load generator |
+| `LOCUST_AUTOSTART` | `true` | Whether the load generator starts automatically |
+| `ENV_PLATFORM` | `local` | Deployment platform identifier |
+
+To override a variable without editing `.env`, create an `.env.override` file:
+
+```bash
+# .env.override
+LOCUST_USERS=20
+DEMO_VERSION=2.2.0
+```
+
+## Minimal deployment
+
+<Tip>
+  On resource-constrained machines, use the minimal compose file to run a reduced set of services with lower memory requirements.
+</Tip>
+
+```bash
+make start-minimal
+```
+
+This uses `docker-compose.minimal.yml` instead of the default `docker-compose.yml`. The minimal profile omits some optional services while keeping the core demo and telemetry pipeline functional.
+
+## Stopping the demo
+
+```bash
+make stop
+```
+
+This tears down all containers, removes orphaned containers, and deletes named volumes. To stop without removing volumes, call Docker Compose directly:
+
+```bash
+docker compose --env-file .env --env-file .env.override down --remove-orphans
+```

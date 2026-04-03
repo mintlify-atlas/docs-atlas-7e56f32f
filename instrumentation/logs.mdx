@@ -1,0 +1,166 @@
+---
+title: "Structured logs"
+description: "How the demo exports structured logs over OTLP and correlates them with traces via TraceID and SpanID injection."
+---
+
+Every service in the demo emits structured logs over OTLP. The OTel Collector receives them and forwards them to OpenSearch. Because TraceID and SpanID are injected into every log record, you can pivot from a log line directly to the matching trace in Jaeger.
+
+## Log export pipeline
+
+```
+Services (OTLP gRPC)
+  └─ OTel Collector
+       ├─ processors: resourcedetection, memory_limiter
+       └─ opensearch exporter ──► OpenSearch (index: otel-logs-yyyy-MM-dd)
+```
+
+## Go: slog + otelslog bridge
+
+The checkout service uses Go's standard `log/slog` package together with the `otelslog` bridge. The bridge forwards every `slog` record to the OTel logger provider, which batches and exports them over OTLP gRPC.
+
+**Logger provider initialization:**
+
+```go
+// src/checkout/main.go
+func initLoggerProvider() *sdklog.LoggerProvider {
+    ctx := context.Background()
+
+    logExporter, err := otlploggrpc.New(ctx)
+    if err != nil {
+        return nil
+    }
+
+    loggerProvider := sdklog.NewLoggerProvider(
+        sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)),
+    )
+    global.SetLoggerProvider(loggerProvider)
+
+    return loggerProvider
+}
+```
+
+**Creating the bridged logger:**
+
+```go
+// src/checkout/main.go
+// otelslog.NewLogger wraps slog and forwards records to the OTel logger provider
+logger = otelslog.NewLogger("checkout")
+slog.SetDefault(logger)
+```
+
+<Note>
+  `otelslog.NewLogger` must be called after `initLoggerProvider()` completes. If you call it before, the Sarama Kafka producer — which shares the same global logger — will not have its logs forwarded to OTel.
+</Note>
+
+**Structured log calls with contextual attributes:**
+
+```go
+// src/checkout/main.go — PlaceOrder handler
+logger.LogAttrs(
+    ctx,
+    slog.LevelInfo, "[PlaceOrder]",
+    slog.String("user_id", req.UserId),
+    slog.String("user_currency", req.UserCurrency),
+)
+
+// After payment succeeds
+logger.LogAttrs(
+    ctx,
+    slog.LevelInfo, "payment went through",
+    slog.String("transaction_id", txID),
+)
+
+// After order is placed
+logger.LogAttrs(
+    ctx,
+    slog.LevelInfo, "order placed",
+    slog.String("app.order.id", orderID.String()),
+    slog.Float64("app.shipping.amount", shippingCostFloat),
+    slog.Float64("app.order.amount", totalPriceFloat),
+    slog.Int("app.order.items.count", len(prep.orderItems)),
+    slog.String("app.shipping.tracking.id", shippingTrackingID),
+)
+```
+
+Passing `ctx` to `LogAttrs` is what enables trace correlation. The `otelslog` bridge reads the active span from the context and automatically injects `trace_id`, `span_id`, and `trace_flags` into the log record before it is exported.
+
+## Python: OTLP log exporter with trace correlation
+
+The recommendation service sets up the OTel log pipeline manually: a `LoggerProvider`, an `OTLPLogExporter`, and a `LoggingHandler` that bridges Python's standard `logging` module.
+
+```python
+# src/recommendation/recommendation_server.py
+from opentelemetry._logs import set_logger_provider
+from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
+from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+
+logger_provider = LoggerProvider(
+    resource=Resource.create({'service.name': service_name}),
+)
+set_logger_provider(logger_provider)
+
+log_exporter = OTLPLogExporter(insecure=True)
+logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
+handler = LoggingHandler(level=logging.NOTSET, logger_provider=logger_provider)
+
+# Attach the OTLP handler to a standard Python logger
+logger = logging.getLogger('main')
+logger.addHandler(handler)
+```
+
+Once the handler is attached, every `logger.info(...)` call is exported to the Collector over OTLP and correlated with the active span.
+
+## Python: JSON formatter with manual trace injection
+
+The `logger.py` module in the recommendation service shows an alternative pattern that writes JSON-formatted logs to stdout with trace IDs embedded in the message string. This is useful for environments where log aggregators ingest stdout rather than OTLP:
+
+```python
+# src/recommendation/logger.py
+from opentelemetry import trace
+
+class CustomJsonFormatter(jsonlogger.JsonFormatter):
+    def add_fields(self, log_record, record, message_dict):
+        super(CustomJsonFormatter, self).add_fields(log_record, record, message_dict)
+        if not log_record.get('otelTraceID'):
+            log_record['otelTraceID'] = trace.format_trace_id(
+                trace.get_current_span().get_span_context().trace_id
+            )
+        if not log_record.get('otelSpanID'):
+            log_record['otelSpanID'] = trace.format_span_id(
+                trace.get_current_span().get_span_context().span_id
+            )
+
+def getJSONLogger(name):
+    logger = logging.getLogger(name)
+    handler = logging.StreamHandler(sys.stdout)
+    formatter = CustomJsonFormatter(
+        '%(asctime)s %(levelname)s [%(name)s] [%(filename)s:%(lineno)d] '
+        '[trace_id=%(otelTraceID)s span_id=%(otelSpanID)s] - %(message)s'
+    )
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    return logger
+```
+
+A log line from this formatter looks like:
+
+```
+2024-03-15 12:34:56,789 INFO [main] [recommendation_server.py:47]
+  [trace_id=4bf92f3577b34da6a3ce929d0e0e4736 span_id=00f067aa0ba902b7] -
+  Receive ListRecommendations for product ids:[...]
+```
+
+## Trace-log correlation
+
+| Method | How trace IDs are added |
+| --- | --- |
+| Go `otelslog` bridge | Bridge reads the active span from `context.Context` automatically |
+| Python OTLP `LoggingHandler` | SDK injects trace context into every log record automatically |
+| Python `CustomJsonFormatter` | `trace.get_current_span()` called explicitly in the formatter |
+
+<Tip>
+  In OpenSearch, filter logs by `trace_id` to find all log lines belonging to a single distributed trace. The same `trace_id` appears in Jaeger, so you can correlate the two backends.
+</Tip>

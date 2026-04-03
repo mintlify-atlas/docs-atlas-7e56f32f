@@ -1,0 +1,240 @@
+---
+title: "Adding a New Service"
+description: "Step-by-step guide for adding a new microservice to the OpenTelemetry Demo, including OTel instrumentation, Dockerfile, and docker-compose integration."
+---
+
+The OpenTelemetry Demo is designed to be extended. Adding a new microservice lets you showcase OTel instrumentation in an additional language or demonstrate a new part of the Astronomy Shop architecture.
+
+Use the [checkout service](https://github.com/open-telemetry/opentelemetry-demo/tree/main/src/checkout) (written in Go) as the canonical reference for what complete, correct OTel instrumentation looks like.
+
+<Warning>
+  Your service **must** export telemetry to the OTel Collector, not directly to any observability backend (Jaeger, Prometheus, etc.). Direct export bypasses the central pipeline and breaks the demo's architecture. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the collector address — see the environment variable reference below.
+</Warning>
+
+---
+
+## Steps
+
+<Steps>
+  <Step title="Choose a language and create the service directory">
+    Pick a language that has an OpenTelemetry SDK. Create a new directory under `src/`:
+
+    ```bash
+    mkdir src/my-service
+    ```
+
+    Look at existing services for conventions — each service lives in its own directory with its source code, a `Dockerfile`, and a `README.md`.
+  </Step>
+
+  <Step title="Implement the required gRPC interface">
+    All services share a common protobuf contract defined in `pb/demo.proto`. Generate language-specific bindings from that file:
+
+    ```bash
+    make generate-protobuf
+    ```
+
+    Implement the gRPC service interface your microservice is responsible for. For reference, the checkout service implements `CheckoutService` as defined in `pb/demo.proto`:
+
+    ```go
+    // src/checkout/main.go (excerpt)
+    type checkout struct {
+        productCatalogSvcAddr string
+        cartSvcAddr           string
+        // ...
+        pb.UnimplementedCheckoutServiceServer
+    }
+    ```
+  </Step>
+
+  <Step title="Create a Dockerfile">
+    Each service needs a `Dockerfile`. Use a multi-stage build to keep the final image small. The checkout service Dockerfile is a good template for Go services:
+
+    ```dockerfile
+    # src/checkout/Dockerfile
+    FROM golang:1.25-bookworm AS builder
+
+    WORKDIR /usr/src/app/
+    COPY ./src/checkout/go.mod go.mod
+    COPY ./src/checkout/go.sum go.sum
+    RUN go mod download
+
+    COPY ./src/checkout/genproto/oteldemo/ genproto/oteldemo/
+    COPY ./src/checkout/main.go main.go
+    RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" -o checkout main.go
+
+    FROM gcr.io/distroless/static-debian12:nonroot
+    WORKDIR /usr/src/app/
+    COPY --from=builder /usr/src/app/checkout/ ./
+    EXPOSE ${CHECKOUT_PORT}
+    ENTRYPOINT [ "./checkout" ]
+    ```
+
+    Adapt the base image, build commands, and entry point for your language.
+  </Step>
+
+  <Step title="Add OTel instrumentation">
+    Every service must initialize a `TracerProvider`, `MeterProvider`, and `LoggerProvider` and export via OTLP to the collector.
+
+    The checkout service (Go) demonstrates the full pattern:
+
+    ```go
+    // src/checkout/main.go — TracerProvider initialization
+    func initTracerProvider() *sdktrace.TracerProvider {
+        ctx := context.Background()
+        exporter, err := otlptracegrpc.New(ctx)
+        if err != nil {
+            logger.Error(fmt.Sprintf("new otlp trace grpc exporter failed: %v", err))
+        }
+        tp := sdktrace.NewTracerProvider(
+            sdktrace.WithBatcher(exporter),
+            sdktrace.WithResource(initResource()),
+        )
+        otel.SetTracerProvider(tp)
+        otel.SetTextMapPropagator(
+            propagation.NewCompositeTextMapPropagator(
+                propagation.TraceContext{},
+                propagation.Baggage{},
+            ),
+        )
+        return tp
+    }
+
+    // MeterProvider initialization
+    func initMeterProvider() *sdkmetric.MeterProvider {
+        ctx := context.Background()
+        exporter, err := otlpmetricgrpc.New(ctx)
+        if err != nil {
+            logger.Error(fmt.Sprintf("new otlp metric grpc exporter failed: %v", err))
+        }
+        mp := sdkmetric.NewMeterProvider(
+            sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter)),
+            sdkmetric.WithResource(initResource()),
+        )
+        otel.SetMeterProvider(mp)
+        return mp
+    }
+
+    // LoggerProvider initialization
+    func initLoggerProvider() *sdklog.LoggerProvider {
+        ctx := context.Background()
+        logExporter, err := otlploggrpc.New(ctx)
+        if err != nil {
+            return nil
+        }
+        loggerProvider := sdklog.NewLoggerProvider(
+            sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)),
+        )
+        global.SetLoggerProvider(loggerProvider)
+        return loggerProvider
+    }
+    ```
+
+    The OTLP exporter reads `OTEL_EXPORTER_OTLP_ENDPOINT` from the environment automatically — no hardcoded addresses needed.
+  </Step>
+
+  <Step title="Add the service to docker-compose.yml">
+    Add a new entry under `services:` in `docker-compose.yml`. At minimum, include the required OTel environment variables. Modelling after the checkout service entry:
+
+    ```yaml
+    my-service:
+      image: ${IMAGE_NAME}:${DEMO_VERSION}-my-service
+      container_name: my-service
+      build:
+        context: ./
+        dockerfile: ${MY_SERVICE_DOCKERFILE}
+      deploy:
+        resources:
+          limits:
+            memory: 50M
+      restart: unless-stopped
+      ports:
+        - "${MY_SERVICE_PORT}"
+      environment:
+        - MY_SERVICE_PORT
+        - OTEL_EXPORTER_OTLP_ENDPOINT
+        - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+        - OTEL_RESOURCE_ATTRIBUTES
+        - OTEL_SERVICE_NAME=my-service
+      depends_on:
+        otel-collector:
+          condition: service_started
+      logging: *logging
+    ```
+
+    The `*logging` YAML anchor reuses the shared log driver config defined at the top of `docker-compose.yml`.
+  </Step>
+
+  <Step title="Update .env with ports and configuration">
+    Add any new ports, addresses, or Dockerfile paths to `.env`:
+
+    ```bash
+    # My Service
+    MY_SERVICE_PORT=9100
+    MY_SERVICE_ADDR=my-service:${MY_SERVICE_PORT}
+    MY_SERVICE_DOCKERFILE=./src/my-service/Dockerfile
+    ```
+
+    Do not put secrets or environment-specific overrides in `.env`. Use `.env.override` for local overrides (this file is gitignored).
+  </Step>
+
+  <Step title="Update the OTel Collector config if needed">
+    If your service needs a custom receiver (e.g., a Prometheus scrape target or a custom protocol), add it to `src/otel-collector/otelcol-config-extras.yml`:
+
+    ```yaml
+    # src/otel-collector/otelcol-config-extras.yml
+    receivers:
+      prometheus/my-service:
+        config:
+          scrape_configs:
+            - job_name: my-service
+              static_configs:
+                - targets: ["my-service:9100"]
+
+    service:
+      pipelines:
+        metrics:
+          receivers: [otlp, prometheus/my-service]
+    ```
+
+    For standard OTLP-exporting services, no collector changes are required.
+  </Step>
+</Steps>
+
+---
+
+## Required OTel Environment Variables
+
+Every service entry in `docker-compose.yml` must include these environment variables:
+
+| Variable | Description | Example Value |
+|---|---|---|
+| `OTEL_SERVICE_NAME` | Logical name of the service, used as the `service.name` resource attribute | `checkout` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP gRPC or HTTP endpoint of the collector | `http://otel-collector:4317` |
+| `OTEL_RESOURCE_ATTRIBUTES` | Additional resource attributes applied to all telemetry | `service.namespace=opentelemetry-demo,service.version=2.2.0` |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | Whether metrics use cumulative or delta temporality | `cumulative` |
+
+These values are defined in `.env` and referenced by `docker-compose.yml` via variable substitution:
+
+```bash
+# .env (relevant excerpt)
+OTEL_COLLECTOR_HOST=otel-collector
+OTEL_COLLECTOR_PORT_GRPC=4317
+OTEL_EXPORTER_OTLP_ENDPOINT=http://${OTEL_COLLECTOR_HOST}:${OTEL_COLLECTOR_PORT_GRPC}
+OTEL_RESOURCE_ATTRIBUTES=service.namespace=opentelemetry-demo,service.version=${IMAGE_VERSION}
+OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative
+```
+
+---
+
+## Reference: Checkout Service (Go)
+
+The checkout service is the canonical example of complete OTel instrumentation in the demo. Key characteristics:
+
+- **Traces**: initialized with `otlptracegrpc`, using a batch span exporter and W3C TraceContext + Baggage propagation.
+- **Metrics**: initialized with `otlpmetricgrpc` and a periodic reader.
+- **Logs**: initialized with `otlploggrpc` and a batch log processor; bridged to `slog` via `otelslog`.
+- **Runtime metrics**: collected via `go.opentelemetry.io/contrib/instrumentation/runtime`.
+- **gRPC instrumentation**: automatic span creation for incoming gRPC calls via `otelgrpc`.
+- **Feature flags**: integrated via the OpenFeature SDK with an OTel hook for trace correlation.
+
+Source: [`src/checkout/main.go`](https://github.com/open-telemetry/opentelemetry-demo/blob/main/src/checkout/main.go)

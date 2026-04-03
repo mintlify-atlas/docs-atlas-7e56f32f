@@ -1,0 +1,79 @@
+---
+title: "Introduction"
+description: "The OpenTelemetry Astronomy Shop is a polyglot microservices demo application that illustrates real-world OpenTelemetry instrumentation across 28 services."
+---
+
+## What is the Astronomy Shop?
+
+The OpenTelemetry Astronomy Shop is a microservice-based distributed system built to illustrate the implementation of OpenTelemetry in a near real-world environment. It simulates an e-commerce storefront — an astronomy supply shop — composed of 28 interconnected services written in multiple programming languages.
+
+The project serves three goals:
+
+1. **Demonstrate OpenTelemetry instrumentation** — Provide a realistic example of a distributed system that shows how to instrument traces, metrics, and logs using OpenTelemetry across a variety of languages and frameworks.
+2. **Base for vendor integrations** — Give vendors, tooling authors, and others a foundation to extend and demonstrate their own OpenTelemetry integrations without building a demo from scratch.
+3. **Living example for contributors** — Offer OpenTelemetry contributors a working application for testing new versions of the API, SDK, and other components or enhancements.
+
+## Services and languages
+
+The demo spans multiple languages to reflect the polyglot nature of real distributed systems:
+
+| Service | Language |
+|---|---|
+| Checkout | Go |
+| Shipping | Rust |
+| Ad | Java |
+| Fraud Detection | Java |
+| Recommendation | Python |
+| Product Reviews | Python |
+| Frontend | TypeScript (Next.js) |
+| Accounting | C# (.NET) |
+| Email | Ruby |
+| Quote | PHP |
+| Cart | C# (.NET) |
+| Currency | C++ |
+| Payment | JavaScript (Node.js) |
+| Product Catalog | Go |
+
+## Observability backends
+
+The demo ships with a full observability stack so you can explore telemetry data immediately after starting it:
+
+- **Jaeger** — Distributed tracing UI for exploring traces across services
+- **Grafana** — Dashboards for metrics and log visualization
+- **Prometheus** — Metrics collection and storage with OTLP receiver enabled
+- **OpenSearch** — Log storage and search, integrated with Grafana via the OpenSearch datasource plugin
+
+All telemetry is routed through the **OpenTelemetry Collector** before being forwarded to these backends.
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card
+    title="Quick Start"
+    icon="rocket"
+    href="/quickstart"
+  >
+    Get the demo running locally with Docker Compose in minutes.
+  </Card>
+  <Card
+    title="Architecture Overview"
+    icon="diagram-project"
+    href="/architecture/overview"
+  >
+    Understand how the 28 services connect and communicate.
+  </Card>
+  <Card
+    title="Instrumentation Overview"
+    icon="code"
+    href="/instrumentation/overview"
+  >
+    Explore how each service is instrumented with OpenTelemetry.
+  </Card>
+  <Card
+    title="Feature Flags"
+    icon="flag"
+    href="/feature-flags/overview"
+  >
+    Use feature flags to simulate failures and observe their effect on telemetry.
+  </Card>
+</CardGroup>

@@ -1,0 +1,90 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "OpenTelemetry Demo",
+  "projectDescription": "A microservice-based distributed system (Astronomy Shop) demonstrating real-world OpenTelemetry instrumentation across multiple languages and deployment environments.",
+  "theme": "aspen",
+  "primaryColor": "#f4ab04",
+  "lightColor": "#f2e0c2",
+  "darkColor": "#4f60ad",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "deployment/docker",
+              "deployment/kubernetes"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/services",
+              "architecture/data-flow"
+            ]
+          },
+          {
+            "group": "OpenTelemetry Instrumentation",
+            "pages": [
+              "instrumentation/overview",
+              "instrumentation/traces",
+              "instrumentation/metrics",
+              "instrumentation/logs",
+              "instrumentation/collector"
+            ]
+          },
+          {
+            "group": "Feature Flags & Scenarios",
+            "pages": [
+              "feature-flags/overview",
+              "feature-flags/failure-scenarios"
+            ]
+          },
+          {
+            "group": "Observability Backends",
+            "pages": [
+              "backends/jaeger",
+              "backends/grafana",
+              "backends/prometheus",
+              "backends/opensearch"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "contributing/guide",
+              "contributing/adding-service",
+              "contributing/forking"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Polyglot microservices instrumented with OpenTelemetry across Go, Java, Python, TypeScript, C#, Elixir, and Rust",
+    "Full distributed tracing, metrics, and logs pipeline via OpenTelemetry Collector",
+    "Docker Compose and Kubernetes deployment support",
+    "Feature flag system (flagd) for triggering failure and chaos scenarios",
+    "Pre-configured observability backends: Jaeger, Grafana, Prometheus, OpenSearch",
+    "LLM-powered product review service for AI observability demonstration",
+    "Load generator using Locust for realistic traffic simulation",
+    "Span metrics connector for RED metrics from traces"
+  ],
+  "publicApiSurface": [
+    "Frontend HTTP API: /api/cart, /api/checkout, /api/products, /api/recommendations, /api/data",
+    "gRPC services: CartService, CheckoutService, ProductCatalogService, RecommendationService, AdService, PaymentService, ShippingService, EmailService, CurrencyService, QuoteService",
+    "OTLP gRPC endpoint: port 4317",
+    "OTLP HTTP endpoint: port 4318",
+    "Jaeger UI: /jaeger/ui",
+    "Grafana UI: /grafana",
+    "Feature Flags UI: /feature",
+    "Load Generator UI: /loadgen",
+    "Prometheus metrics: /metrics"
+  ]
+}

@@ -1,0 +1,90 @@
+---
+title: "Grafana"
+description: "Metrics and observability dashboards for the OpenTelemetry Demo. Grafana is pre-configured with Prometheus, Jaeger, and OpenSearch data sources and ships with eight built-in dashboards."
+---
+
+Grafana is the primary visualization layer for the Astronomy Shop demo. It is pre-provisioned with data sources and dashboards that surface metrics, traces, and logs without any manual setup.
+
+## Access
+
+Open Grafana at [http://localhost:8080/grafana](http://localhost:8080/grafana).
+
+Anonymous access is enabled with Admin role. No login is required. The login form is disabled.
+
+Key settings from `grafana.ini`:
+
+```ini
+[server]
+root_url = %(protocol)s://%(domain)s/grafana/
+serve_from_sub_path = true
+
+[auth]
+disable_login_form = true
+
+[auth.anonymous]
+enabled = true
+org_name = Main Org.
+org_role = Admin
+```
+
+The default home page is set to the demo dashboards folder:
+
+```ini
+[users]
+home_page = /grafana/dashboards/f/demo/?orgId=1
+```
+
+## Data sources
+
+Three data sources are provisioned automatically at startup:
+
+<CardGroup cols={3}>
+  <Card title="Prometheus" icon="chart-line">
+    UID: `webstore-metrics`. Default data source. URL: `http://prometheus:9090`. Time interval aligned to the SDK export interval (60 s). Exemplar trace ID destinations point to both the Jaeger data source and a direct Jaeger UI link.
+  </Card>
+  <Card title="Jaeger" icon="git-branch">
+    UID: `webstore-traces`. URL: `http://jaeger:16686/jaeger/ui`. Trace-to-logs correlation is configured: clicking a span navigates to OpenSearch logs filtered by `traceId` and `spanId`.
+  </Card>
+  <Card title="OpenSearch" icon="file-text">
+    UID: `webstore-logs`. URL: `http://opensearch:9200`. Index pattern: `otel-logs-*`. Log level field: `severity.text.keyword`. Message field: `body`. Timestamp field: `observedTimestamp`. PPL queries enabled.
+  </Card>
+</CardGroup>
+
+## Pre-built dashboards
+
+Eight dashboards are provisioned from `src/grafana/provisioning/dashboards/demo/`:
+
+| Dashboard | File | Contents |
+|---|---|---|
+| APM Dashboard | `apm-dashboard.json` | Server RED metrics (Rate, Error, Duration), HTTP and gRPC operations, outbound service dependencies, logs, and traces panels — all in one view |
+| Demo Dashboard | `demo-dashboard.json` | Span metrics RED metrics by span name, recommendation service rates, Quote service batch processor, and service dependency graphs |
+| Cart Service Exemplars | `exemplars-dashboard.json` | Latency heatmap and exemplar scatter plots for `GetCart` and `AddItem` with direct links to Jaeger traces |
+| Linux | `linux-dashboard.json` | Host I/O, network traffic, and disk usage from the `hostmetrics` receiver |
+| [Image-Provider] NGINX Metrics | `NGINX-metrics.json` | Accepted connections, handled connections, total client requests, and connection states from the Nginx receiver |
+| OpenTelemetry Collector | `opentelemetry-collector.json` | Collector exporter metrics and log output for self-monitoring |
+| PostgreSQL | `postgresql-dashboard.json` | Buffer hit ratio, active connections, conflicts, deadlocks, and tuple operations |
+| Spanmetrics Demo Dashboard | `spanmetrics-dashboard.json` | Span-name-level latency percentiles, top-N endpoint latencies, and mean latency over range |
+
+<Tip>
+  The **APM Dashboard** is the fastest way to get a per-service RED metrics overview. Use the service variable drop-down at the top of the dashboard to switch between services. Exemplar dots on the Duration panel link directly to the corresponding Jaeger trace.
+</Tip>
+
+## Navigating Grafana
+
+<Steps>
+  <Step title="Open the dashboards folder">
+    Grafana opens directly to the demo dashboards folder. If you navigate away, click the grid icon in the left sidebar and select **Dashboards**, then open the **Demo** folder.
+  </Step>
+  <Step title="Adjust the time range">
+    Use the time picker in the top-right corner to set the window. For the demo under active load, **Last 15 minutes** with a **30-second** auto-refresh works well.
+  </Step>
+  <Step title="Filter by service">
+    Dashboards that support a service variable show a **Service** drop-down at the top. Select any service to scope all panels to that service's metrics.
+  </Step>
+  <Step title="Follow an exemplar to a trace">
+    On panels that display exemplars (small colored dots on time-series graphs), hover over a dot and click **View in Jaeger UI** or the trace ID link. This opens the exact trace in Jaeger.
+  </Step>
+  <Step title="Navigate from trace to logs">
+    Inside Jaeger (accessed via Grafana's Jaeger data source), click a span and select the logs link. Grafana opens the OpenSearch data source filtered to log lines matching the span's trace ID and span ID within a ±20-minute window.
+  </Step>
+</Steps>

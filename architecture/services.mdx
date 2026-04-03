@@ -1,0 +1,102 @@
+---
+title: "Service catalog"
+description: "All 28 services in the OpenTelemetry Demo (Astronomy Shop), grouped by category with their language, default port, and key dependencies."
+---
+
+The demo runs 28 containers defined in `docker-compose.yml`. Every business service exports OTLP telemetry to the OTel Collector.
+
+<Note>
+  Ports listed below are the **internal container ports** as defined in `.env`. External access routes through `frontend-proxy` (Envoy) on port `8080`.
+</Note>
+
+## Frontend
+
+Services that handle user-facing HTTP traffic.
+
+| Service | Language / Runtime | Port | Key dependencies |
+|---|---|---|---|
+| `frontend-proxy` | Envoy | `8080` (public), `10000` (admin) | frontend, grafana, jaeger, flagd-ui, load-generator, otel-collector |
+| `frontend` | TypeScript / Next.js | `8080` | ad, cart, checkout, currency, product-catalog, product-reviews, quote, recommendation, shipping, image-provider, flagd, otel-collector |
+| `image-provider` | nginx (OTel module) | `8081` | otel-collector |
+| `react-native-app` | React Native / Expo | — (runs on device) | frontend-proxy |
+
+The `frontend` service has two layers: a server-side Next.js API that calls backend gRPC services, and a client-side React app. The client sends browser traces directly to the OTel Collector HTTP endpoint proxied through Envoy at `/otlp-http/v1/traces`.
+
+## Business logic
+
+Core commerce services. All communicate over gRPC using definitions in `pb/demo.proto`.
+
+| Service | Language | Port | Key dependencies |
+|---|---|---|---|
+| `accounting` | C# / .NET | — (no HTTP port) | kafka, otel-collector, postgresql |
+| `ad` | Java | `9555` | flagd, otel-collector |
+| `cart` | C# (.NET) | `7070` | valkey-cart, flagd, otel-collector |
+| `checkout` | Go | `5050` | cart, currency, email, payment, product-catalog, shipping, kafka, flagd, otel-collector |
+| `currency` | C++ | `7001` | otel-collector |
+| `email` | Ruby | `6060` | flagd, otel-collector |
+| `fraud-detection` | Java | — (no HTTP port) | kafka, otel-collector |
+| `payment` | JavaScript / Node.js | `50051` | flagd, otel-collector |
+| `product-catalog` | Go | `3550` | postgresql, flagd, otel-collector |
+| `product-reviews` | Python | `3551` | product-catalog, llm, postgresql, otel-collector |
+| `quote` | PHP | `8090` | otel-collector |
+| `recommendation` | Python | `9001` | product-catalog, flagd, otel-collector |
+| `shipping` | Rust | `50050` | quote (HTTP), otel-collector |
+
+### Service notes
+
+**accounting** consumes `orders` events from Kafka and persists them to PostgreSQL using Entity Framework Core. It does not expose a network port.
+
+**checkout** is the most connected service — it coordinates cart retrieval, currency conversion, payment charging, email confirmation, shipping, and publishes the completed order to Kafka.
+
+**fraud-detection** consumes the same Kafka topic as accounting and applies fraud heuristics. It uses experimental Kafka span attributes (`OTEL_INSTRUMENTATION_KAFKA_EXPERIMENTAL_SPAN_ATTRIBUTES=true`) to propagate trace context through Kafka messages.
+
+**product-reviews** uses the `opentelemetry-instrumentation-openai-v2` package to capture GenAI span attributes when it calls the LLM service. It stores reviews in PostgreSQL and retrieves the product list from `product-catalog`.
+
+**quote** is implemented in PHP and is called by `shipping` (via HTTP) to calculate per-item shipping costs before returning a total to the checkout flow.
+
+## Data
+
+Stateful backend stores.
+
+| Service | Technology | Port | Used by |
+|---|---|---|---|
+| `valkey-cart` | Valkey 9 (Redis-compatible) | `6379` | cart |
+| `postgresql` | PostgreSQL 17 | `5432` | accounting, product-catalog, product-reviews |
+| `kafka` | Apache Kafka (KRaft mode) | `9092` | checkout (producer), accounting (consumer), fraud-detection (consumer) |
+
+Kafka runs in **KRaft mode** (no ZooKeeper). The OTel Collector scrapes Kafka broker, topic, and consumer metrics via the `kafkametrics` receiver.
+
+## Observability
+
+Telemetry collection and visualization.
+
+| Service | Technology | Port | Receives from |
+|---|---|---|---|
+| `otel-collector` | OTel Collector Contrib `0.146.1` | gRPC `4317`, HTTP `4318` | all services (OTLP) |
+| `jaeger` | Jaeger `2.14.1` | UI `16686`, gRPC `4317` | otel-collector (traces via OTLP gRPC) |
+| `prometheus` | Prometheus `v3.9.1` | `9090` | otel-collector (metrics via OTLP HTTP) |
+| `opensearch` | OpenSearch `3.5.0` | `9200` | otel-collector (logs) |
+| `grafana` | Grafana `12.3.3` | `3000` | prometheus, jaeger, opensearch |
+
+The collector configuration in `src/otel-collector/otelcol-config.yml` defines three pipelines:
+
+- **traces** → Jaeger (via `otlp_grpc/jaeger` exporter to `jaeger:4317`)
+- **metrics** → Prometheus (via `otlp_http/prometheus` exporter to `http://prometheus:9090/api/v1/otlp`)
+- **logs** → OpenSearch (index `otel-logs` via `opensearch` exporter to `http://opensearch:9200`)
+
+## Infrastructure / platform
+
+Supporting services for feature flags, load generation, and AI.
+
+| Service | Language / Runtime | Port | Key dependencies |
+|---|---|---|---|
+| `flagd` | Go (OpenFeature flagd `v0.14.2`) | `8013` (gRPC), `8016` (OFREP) | otel-collector |
+| `flagd-ui` | Elixir / Phoenix | `4000` | flagd, otel-collector |
+| `load-generator` | Python / Locust | `8089` | frontend, flagd |
+| `llm` | Python | `8000` | flagd |
+
+**flagd** reads feature flag definitions from `src/flagd/demo.flagd.json` and exposes them over the OpenFeature Remote Evaluation Protocol (OFREP). Services that integrate with flagd include ad, cart, checkout, email, fraud-detection, frontend, llm, load-generator, payment, product-catalog, product-reviews, and recommendation.
+
+**llm** is a mock LLM that implements the OpenAI chat completions API format. It is not instrumented with OpenTelemetry by design — it simulates a black-box third-party LLM provider. It supports two feature flags: `llmInaccurateResponse` and `llmRateLimitError`.
+
+**load-generator** uses Locust to drive realistic browsing and purchase traffic through `frontend-proxy`. Browser traffic simulation is enabled via `LOCUST_BROWSER_TRAFFIC_ENABLED=true`.

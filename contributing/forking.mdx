@@ -1,0 +1,121 @@
+---
+title: "Forking the Demo"
+description: "How vendors and tool authors can fork the OpenTelemetry Demo to showcase their integrations, and best practices for maintaining a healthy fork."
+---
+
+The OpenTelemetry Demo is explicitly designed to be forked. Vendors, tool authors, and observability platform teams are encouraged to maintain their own forks to demonstrate how their product integrates with OpenTelemetry.
+
+<Note>
+  The upstream community is committed to maintaining the project and keeping it up to date. When you fork, you benefit from ongoing improvements to services, instrumentation, and architecture — as long as you sync regularly.
+</Note>
+
+---
+
+## How to Fork
+
+<Steps>
+  <Step title="Fork the GitHub repository">
+    Click **Fork** on the [opentelemetry-demo repository](https://github.com/open-telemetry/opentelemetry-demo). Clone your fork:
+
+    ```bash
+    git clone https://github.com/YOUR_ORG/opentelemetry-demo.git
+    cd opentelemetry-demo
+    git remote add upstream https://github.com/open-telemetry/opentelemetry-demo.git
+    ```
+
+    Adding `upstream` as a remote makes it easy to pull in changes from the original project.
+  </Step>
+
+  <Step title="Add vendor-specific configuration">
+    The recommended approach is to make as few changes as possible to the core services. Instead, configure your backend via environment variables and the extras collector config file.
+
+    For environment-specific settings, use `.env.override` (which is gitignored by default but you can commit it in your fork):
+
+    ```bash
+    # .env.override — your fork's backend configuration
+    IMAGE_NAME=my-org/opentelemetry-demo
+    ```
+  </Step>
+
+  <Step title="Configure the OTel Collector extras file">
+    The file `src/otel-collector/otelcol-config-extras.yml` is the designated extension point for adding custom exporters. It is merged into the main collector config at runtime, so you can route telemetry to your backend without touching `otelcol-config.yml`.
+
+    <Tip>
+      Always use `otelcol-config-extras.yml` for backend-specific exporters. Modifying the core `otelcol-config.yml` makes upstream syncing harder and is likely to cause merge conflicts.
+    </Tip>
+
+    Example — sending traces to a custom OTLP HTTP backend:
+
+    ```yaml
+    # src/otel-collector/otelcol-config-extras.yml
+    exporters:
+      otlp_http/my-backend:
+        endpoint: https://ingest.my-backend.example.com/otlp
+
+    service:
+      pipelines:
+        traces:
+          exporters: [spanmetrics, otlp_http/my-backend]
+    ```
+
+    Note: if you override the `traces` pipeline exporters, you **must** include `spanmetrics` to preserve the metrics derived from spans.
+  </Step>
+
+  <Step title="Add your fork to the upstream README">
+    Submit a pull request to the upstream repository adding your fork to the "Demos featuring the Astronomy Shop" table in `README.md`. This is the standard way the community discovers and links to forks.
+
+    The PR is small and straightforward — just add a row to the table and a link reference at the bottom of the file.
+  </Step>
+</Steps>
+
+---
+
+## Best Practices for Maintaining a Fork
+
+- **Sync from upstream regularly.** Pull from `upstream/main` on a schedule to pick up new services, updated instrumentation, and dependency upgrades.
+
+  ```bash
+  git fetch upstream
+  git merge upstream/main
+  ```
+
+- **Minimize changes to core services.** The more you diverge from the upstream service code, the harder merges become. Prefer configuration changes over code changes.
+
+- **Use `otelcol-config-extras.yml` for all exporter configuration.** This file is designed to be overridden and keeps your changes isolated from the core pipeline.
+
+- **Document what your fork changes.** Add a section to your `README.md` explaining which backend you integrate, how to configure it, and what differs from the upstream demo.
+
+---
+
+## Notable Forks
+
+The following forks demonstrate how major observability vendors have integrated the Astronomy Shop demo with their platforms:
+
+<CardGroup cols={2}>
+  <Card title="Grafana Labs" href="https://github.com/grafana/opentelemetry-demo">
+    Demonstrates sending telemetry to Grafana Cloud using Grafana Alloy and the OTLP exporter.
+  </Card>
+  <Card title="Datadog" href="https://docs.datadoghq.com/opentelemetry/guide/otel_demo_to_datadog">
+    Shows how to route all demo telemetry to Datadog using the Datadog exporter for the OTel Collector.
+  </Card>
+  <Card title="Elastic" href="https://github.com/elastic/opentelemetry-demo">
+    Routes traces, metrics, and logs to Elastic Observability via the Elastic exporter.
+  </Card>
+  <Card title="New Relic" href="https://github.com/newrelic/opentelemetry-demo">
+    Demonstrates OpenTelemetry ingestion into New Relic using native OTLP endpoints.
+  </Card>
+  <Card title="Splunk" href="https://github.com/signalfx/opentelemetry-demo">
+    Shows Splunk Observability Cloud integration using the Splunk OTel Collector distribution.
+  </Card>
+  <Card title="Honeycomb.io" href="https://github.com/honeycombio/opentelemetry-demo">
+    Demonstrates sending telemetry directly to Honeycomb using their OTLP-compatible endpoint.
+  </Card>
+  <Card title="Dynatrace" href="https://www.dynatrace.com/news/blog/opentelemetry-demo-application-with-dynatrace/">
+    Illustrates Dynatrace's native OpenTelemetry ingestion with automatic enrichment.
+  </Card>
+  <Card title="OpenSearch" href="https://github.com/opensearch-project/opentelemetry-demo">
+    OpenSearch Project fork showing OpenTelemetry data stored and visualized in OpenSearch.
+  </Card>
+</CardGroup>
+
+The full list of community forks is maintained in the [upstream README](https://github.com/open-telemetry/opentelemetry-demo/blob/main/README.md#demos-featuring-the-astronomy-shop).

@@ -1,0 +1,370 @@
+---
+title: "Distributed tracing"
+description: "How the demo propagates W3C TraceContext headers, creates spans, and enriches them with semantic attributes across gRPC and HTTP boundaries."
+---
+
+Every request through the Astronomy Shop produces a distributed trace. The frontend starts the root span; downstream gRPC and HTTP calls carry context via W3C TraceContext and Baggage headers so that Jaeger can reconstruct the full call graph.
+
+## Context propagation
+
+Both the W3C TraceContext and W3C Baggage formats are enabled on every service. The checkout service registers them explicitly at startup:
+
+```go
+// src/checkout/main.go
+otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+    propagation.TraceContext{},
+    propagation.Baggage{},
+))
+```
+
+The frontend browser tracer mirrors this:
+
+```typescript
+// src/frontend/utils/telemetry/FrontendTracer.ts
+provider.register({
+  contextManager,
+  propagator: new CompositePropagator({
+    propagators: [
+      new W3CBaggagePropagator(),
+      new W3CTraceContextPropagator(),
+    ],
+  }),
+});
+```
+
+For Kafka messages, the checkout service manually injects trace context into message headers using the OTel text-map propagator:
+
+```go
+// src/checkout/main.go
+carrier := propagation.MapCarrier{}
+propagator := otel.GetTextMapPropagator()
+propagator.Inject(spanContext, carrier)
+
+for key, value := range carrier {
+    msg.Headers = append(msg.Headers, sarama.RecordHeader{
+        Key:   []byte(key),
+        Value: []byte(value),
+    })
+}
+```
+
+## Tracer initialization
+
+<Tabs>
+  <Tab title="Go">
+    The checkout service creates an OTLP gRPC trace exporter and registers a `TracerProvider` backed by the process resource:
+
+    ```go
+    // src/checkout/main.go
+    func initTracerProvider() *sdktrace.TracerProvider {
+        ctx := context.Background()
+
+        exporter, err := otlptracegrpc.New(ctx)
+        if err != nil {
+            logger.Error(fmt.Sprintf("new otlp trace grpc exporter failed: %v", err))
+        }
+        tp := sdktrace.NewTracerProvider(
+            sdktrace.WithBatcher(exporter),
+            sdktrace.WithResource(initResource()),
+        )
+        otel.SetTracerProvider(tp)
+        otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+            propagation.TraceContext{},
+            propagation.Baggage{},
+        ))
+        return tp
+    }
+    ```
+
+    A named tracer is then obtained from the provider:
+
+    ```go
+    tracer = tp.Tracer("checkout")
+    ```
+
+    gRPC auto-instrumentation is wired in via stats handlers on both the server and clients:
+
+    ```go
+    // Server
+    var srv = grpc.NewServer(
+        grpc.StatsHandler(otelgrpc.NewServerHandler()),
+    )
+
+    // Client
+    c, err := grpc.NewClient(svcAddr,
+        grpc.WithTransportCredentials(insecure.NewCredentials()),
+        grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
+    )
+    ```
+
+    HTTP calls use `otelhttp.NewTransport` so that outbound requests to shipping and email carry trace headers automatically:
+
+    ```go
+    svc.httpClient = &http.Client{
+        Transport: otelhttp.NewTransport(http.DefaultTransport),
+    }
+    ```
+  </Tab>
+  <Tab title="Python">
+    The recommendation service obtains its tracer from the configured provider (supplied by the OTel SDK auto-configured via environment variables):
+
+    ```python
+    # src/recommendation/recommendation_server.py
+    tracer = trace.get_tracer_provider().get_tracer(service_name)
+    ```
+  </Tab>
+  <Tab title="TypeScript (browser)">
+    The frontend uses `@opentelemetry/auto-instrumentations-web` together with a custom `SessionIdProcessor` that stamps every span with the current user session ID:
+
+    ```typescript
+    // src/frontend/utils/telemetry/FrontendTracer.ts
+    const provider = new WebTracerProvider({
+      resource,
+      spanProcessors: [
+        new SessionIdProcessor(),
+        new BatchSpanProcessor(
+          new OTLPTraceExporter({
+            url: NEXT_PUBLIC_OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || 'http://localhost:4318/v1/traces',
+          }),
+          { scheduledDelayMillis: 500 }
+        ),
+      ],
+    });
+
+    registerInstrumentations({
+      tracerProvider: provider,
+      instrumentations: [
+        getWebAutoInstrumentations({
+          '@opentelemetry/instrumentation-fetch': {
+            propagateTraceHeaderCorsUrls: /.*/,
+            clearTimingResources: true,
+            applyCustomAttributesOnSpan(span) {
+              span.setAttribute('app.synthetic_request', IS_SYNTHETIC_REQUEST);
+            },
+          },
+        }),
+      ],
+    });
+    ```
+
+    The Node.js side of the frontend uses `Instrumentation.js`, which registers `getNodeAutoInstrumentations` via the `NodeSDK`:
+
+    ```javascript
+    // src/frontend/utils/telemetry/Instrumentation.js
+    const sdk = new opentelemetry.NodeSDK({
+      traceExporter: new OTLPTraceExporter(),
+      instrumentations: [
+        getNodeAutoInstrumentations({
+          '@opentelemetry/instrumentation-fs': { enabled: false },
+        }),
+      ],
+      metricReader: new PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter(),
+      }),
+      resourceDetectors: [
+        containerDetector, envDetector, hostDetector,
+        osDetector, processDetector,
+        alibabaCloudEcsDetector, awsEksDetector, awsEc2Detector, gcpDetector,
+      ],
+    });
+    sdk.start();
+    ```
+  </Tab>
+</Tabs>
+
+## Creating spans and setting attributes
+
+<Tabs>
+  <Tab title="Go">
+    The checkout service creates child spans explicitly and attaches typed attributes:
+
+    ```go
+    // src/checkout/main.go
+    func (cs *checkout) prepareOrderItemsAndShippingQuoteFromCart(
+        ctx context.Context, userID, userCurrency string, address *pb.Address,
+    ) (orderPrep, error) {
+
+        ctx, span := tracer.Start(ctx, "prepareOrderItemsAndShippingQuoteFromCart")
+        defer span.End()
+
+        // ... business logic ...
+
+        span.SetAttributes(
+            attribute.Float64("app.shipping.amount", shippingCostFloat),
+            attribute.Int("app.cart.items.count", int(totalCart)),
+            attribute.Int("app.order.items.count", len(orderItems)),
+        )
+        return out, nil
+    }
+    ```
+
+    The `PlaceOrder` handler enriches the parent span (created by the gRPC auto-instrumentation) with order-level attributes and records span events at key milestones:
+
+    ```go
+    span := trace.SpanFromContext(ctx)
+    span.SetAttributes(
+        attribute.String("app.user.id", req.UserId),
+        attribute.String("app.user.currency", req.UserCurrency),
+    )
+
+    // Record milestone events
+    span.AddEvent("prepared")
+    span.AddEvent("charged",
+        trace.WithAttributes(attribute.String("app.payment.transaction.id", txID)))
+    span.AddEvent("shipped",
+        trace.WithAttributes(attribute.String("app.shipping.tracking.id", shippingTrackingID)))
+
+    // Final order attributes
+    span.SetAttributes(
+        attribute.String("app.order.id", orderID.String()),
+        attribute.Float64("app.shipping.amount", shippingCostFloat),
+        attribute.Float64("app.order.amount", totalPriceFloat),
+        attribute.Int("app.order.items.count", len(prep.orderItems)),
+    )
+    ```
+
+    Errors are recorded on the span so they surface in Jaeger:
+
+    ```go
+    defer func() {
+        if err != nil {
+            span.RecordError(err)
+        }
+    }()
+    ```
+
+    The Kafka producer span uses semantic conventions for messaging systems:
+
+    ```go
+    spanContext, span := tracer.Start(
+        ctx,
+        fmt.Sprintf("%s publish", msg.Topic),
+        trace.WithSpanKind(trace.SpanKindProducer),
+        trace.WithAttributes(
+            semconv.PeerService("kafka"),
+            semconv.NetworkTransportTCP,
+            semconv.MessagingSystemKafka,
+            semconv.MessagingDestinationName(msg.Topic),
+            semconv.MessagingOperationPublish,
+            semconv.MessagingKafkaDestinationPartition(int(msg.Partition)),
+        ),
+    )
+    ```
+  </Tab>
+  <Tab title="Python">
+    The recommendation service gets the active span from context and adds attributes:
+
+    ```python
+    # src/recommendation/recommendation_server.py
+    class RecommendationService(demo_pb2_grpc.RecommendationServiceServicer):
+        def ListRecommendations(self, request, context):
+            prod_list = get_product_list(request.product_ids)
+            span = trace.get_current_span()
+            span.set_attribute("app.products_recommended.count", len(prod_list))
+            logger.info(f"Receive ListRecommendations for product ids:{prod_list}")
+            # ...
+    ```
+
+    The `get_product_list` helper creates its own child span and sets several diagnostic attributes:
+
+    ```python
+    def get_product_list(request_product_ids):
+        with tracer.start_as_current_span("get_product_list") as span:
+            # Cache feature flag scenario
+            span.set_attribute("app.recommendation.cache_enabled", True)
+            span.set_attribute("app.cache_hit", False)
+
+            # Product counts
+            span.set_attribute("app.products.count", len(product_ids))
+            span.set_attribute("app.filtered_products.count", num_products)
+            span.set_attribute("app.filtered_products.list", prod_list)
+
+            return prod_list
+    ```
+  </Tab>
+  <Tab title="TypeScript (API routes)">
+    The `InstrumentationMiddleware` wraps every Next.js API handler, records exceptions, sets HTTP status codes, and increments a request counter:
+
+    ```typescript
+    // src/frontend/utils/telemetry/InstrumentationMiddleware.ts
+    const InstrumentationMiddleware = (handler: NextApiHandler): NextApiHandler => {
+      return async (request, response) => {
+        const { method, url = '' } = request;
+        const [target] = url.split('?');
+
+        const span = trace.getSpan(context.active()) as Span;
+
+        let httpStatus = 200;
+        try {
+          await runWithSpan(span, async () => handler(request, response));
+          httpStatus = response.statusCode;
+        } catch (error) {
+          span.recordException(error as Exception);
+          span.setStatus({ code: SpanStatusCode.ERROR });
+          httpStatus = 500;
+          throw error;
+        } finally {
+          requestCounter.add(1, { method, target, status: httpStatus });
+          span.setAttribute(SemanticAttributes.HTTP_STATUS_CODE, httpStatus);
+        }
+      };
+    };
+    ```
+  </Tab>
+</Tabs>
+
+## Span hierarchy
+
+A typical checkout flow produces a span tree similar to:
+
+```
+frontend (browser auto-instrumentation)
+  └─ /api/checkout (Next.js server, InstrumentationMiddleware)
+       └─ CheckoutService/PlaceOrder (gRPC, otelgrpc auto)
+            ├─ prepareOrderItemsAndShippingQuoteFromCart
+            │    ├─ CartService/GetCart
+            │    ├─ ProductCatalogService/GetProduct  (×N)
+            │    ├─ CurrencyService/Convert           (×N)
+            │    └─ ShippingService/get-quote (HTTP)
+            ├─ PaymentService/Charge
+            ├─ ShippingService/ship-order (HTTP)
+            └─ orders publish (Kafka producer)
+```
+
+## Span metrics and the spanmetrics connector
+
+The OTel Collector's `spanmetrics` connector ingests every trace span and derives RED metrics (request rate, error rate, duration) automatically. This means you get per-operation latency histograms and error rates in Prometheus without any additional instrumentation code.
+
+See the [Collector page](/instrumentation/collector) for the full pipeline configuration.
+
+## Sanitizing Next.js span names
+
+Next.js does not always populate `http.route` on server spans, which causes high-cardinality span names and a cardinality explosion in the spanmetrics-derived Prometheus metrics. The Collector's `transform/sanitize_spans` processor fixes this by backfilling `http.route` for known API paths:
+
+```yaml
+# src/otel-collector/otelcol-config.yml
+processors:
+  transform/sanitize_spans:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - set(span.attributes["http.route"], "/api/cart") where
+            span.kind == SPAN_KIND_SERVER and
+            resource.attributes["service.name"] == "frontend" and
+            span.attributes["http.route"] == nil and
+            IsMatch(span.attributes["http.target"], "\\/api\\/cart")
+
+          - set(span.attributes["http.route"], "/api/products/{productId}") where
+            span.kind == SPAN_KIND_SERVER and
+            resource.attributes["service.name"] == "frontend" and
+            span.attributes["http.route"] == nil and
+            IsMatch(span.attributes["http.target"], "\\/api\\/products\\/.*")
+
+          # Normalize all span names after route backfill
+          - set_semconv_span_name("1.37.0", "original_span_name")
+```
+
+<Tip>
+  The `set_semconv_span_name` call at the end normalizes every span name to the OpenTelemetry semantic conventions format, which keeps Jaeger operation names predictable and prevents metric label explosion.
+</Tip>

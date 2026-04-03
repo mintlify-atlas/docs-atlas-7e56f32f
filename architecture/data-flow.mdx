@@ -1,0 +1,156 @@
+---
+title: "Data flow & communication"
+description: "How requests, Kafka messages, and telemetry travel through the OpenTelemetry Demo — from user browser to backend services to observability backends."
+---
+
+The demo has two distinct data planes: the **commerce plane** (user requests and order events) and the **telemetry plane** (traces, metrics, and logs flowing to the OTel Collector).
+
+## Request flow
+
+<Steps>
+  <Step title="User hits frontend-proxy">
+    All external traffic arrives at **Envoy** (`frontend-proxy`) on port `8080`. Envoy routes to:
+    - `/` → `frontend` (Next.js, port `8080`)
+    - `/images/` → `image-provider` (nginx, port `8081`)
+    - `/otlp-http/` → `otel-collector` HTTP endpoint (port `4318`) — used by browser-side traces
+    - `/jaeger/` → Jaeger UI (port `16686`)
+    - `/grafana/` → Grafana (port `3000`)
+    - `/flagd-ui/` → flagd UI (port `4000`)
+    - `/loadgen/` → Locust web UI (port `8089`)
+  </Step>
+  <Step title="Frontend orchestrates backend calls">
+    The Next.js **frontend** exposes a REST API layer that translates browser requests into gRPC calls. It calls the following services in parallel or in sequence depending on the page:
+
+    | Frontend action | gRPC call |
+    |---|---|
+    | List products | `ProductCatalogService.ListProducts` |
+    | View product | `ProductCatalogService.GetProduct` + `ProductReviewService.GetProductReviews` |
+    | Add to cart | `CartService.AddItem` |
+    | Get recommendations | `RecommendationService.ListRecommendations` |
+    | Show price | `CurrencyService.Convert` |
+    | Get shipping estimate | `ShippingService.GetQuote` (→ `quote` service) |
+    | Serve ads | `AdService.GetAds` |
+    | Place order | `CheckoutService.PlaceOrder` |
+  </Step>
+  <Step title="Checkout orchestrates the order flow">
+    When a user places an order, the **checkout** service (`checkout:5050`) coordinates the full transaction:
+
+    1. Calls `CartService.GetCart` to retrieve items
+    2. Calls `CurrencyService.Convert` to normalize prices
+    3. Calls `ShippingService.ShipOrder` (which calls `quote` internally for cost calculation)
+    4. Calls `PaymentService.Charge` with the credit card details
+    5. Calls `EmailService.SendOrderConfirmation` with the order result
+    6. Calls `CartService.EmptyCart` to clear the session
+    7. **Publishes the completed order to Kafka** (`orders` topic)
+  </Step>
+  <Step title="Async order processing via Kafka">
+    Two services consume from the Kafka `orders` topic after checkout publishes:
+
+    - **accounting** — writes the order record to PostgreSQL for financial record-keeping
+    - **fraud-detection** — evaluates the order against fraud heuristics
+
+    Both services run independently and do not block the checkout response. Trace context is propagated through Kafka message headers using W3C `traceparent` / `tracestate`, so these async spans are correctly linked to the parent checkout trace.
+  </Step>
+  <Step title="Feature flag evaluation">
+    Services that support failure scenarios query **flagd** (`flagd:8013`) over gRPC before executing sensitive operations. Flagd reads flag state from `src/flagd/demo.flagd.json`. Flags are used by: ad, cart, checkout, email, fraud-detection, frontend, llm, load-generator, payment, product-catalog, product-reviews, and recommendation.
+  </Step>
+</Steps>
+
+## gRPC service communication
+
+All core services communicate using **Protocol Buffers over gRPC**. The canonical service definitions live in `pb/demo.proto` (package `oteldemo`).
+
+```protobuf
+// Key services defined in pb/demo.proto
+service CartService          { rpc AddItem / GetCart / EmptyCart }
+service RecommendationService { rpc ListRecommendations }
+service ProductCatalogService { rpc ListProducts / GetProduct / SearchProducts }
+service ProductReviewService  { rpc GetProductReviews / GetAverageProductReviewScore / AskProductAIAssistant }
+service ShippingService       { rpc GetQuote / ShipOrder }
+service CurrencyService       { rpc GetSupportedCurrencies / Convert }
+service PaymentService        { rpc Charge }
+service EmailService          { rpc SendOrderConfirmation }
+service CheckoutService       { rpc PlaceOrder }
+service AdService             { rpc GetAds }
+```
+
+<Tip>
+  The `shipping` service depends on the `quote` service (PHP, port `8090`) over **HTTP** — not gRPC — because PHP's gRPC support requires additional native extensions. The shipping service calls `http://quote:8090` to compute per-item cost, then aggregates and returns the total quote to callers via its own gRPC `ShippingService.GetQuote`.
+</Tip>
+
+## Kafka async messaging
+
+Kafka runs in **KRaft mode** and listens on `kafka:9092`. The checkout service produces to the `orders` topic after a successful transaction.
+
+```
+checkout  ──(produce)──►  Kafka (orders topic)
+                               │
+                    ┌──────────┴──────────┐
+                    ▼                     ▼
+              accounting           fraud-detection
+            (PostgreSQL write)     (fraud heuristics)
+```
+
+Trace context is injected into Kafka message headers by the checkout producer and extracted by accounting and fraud-detection consumers. The Java-based `fraud-detection` service enables experimental Kafka span attributes:
+
+```
+OTEL_INSTRUMENTATION_KAFKA_EXPERIMENTAL_SPAN_ATTRIBUTES=true
+OTEL_INSTRUMENTATION_MESSAGING_EXPERIMENTAL_RECEIVE_TELEMETRY_ENABLED=true
+```
+
+## Context propagation
+
+Every service propagates distributed trace context using the **W3C TraceContext** (`traceparent` / `tracestate`) and **W3C Baggage** standards. This applies to:
+
+- gRPC calls (propagated in gRPC metadata headers)
+- HTTP calls (propagated in HTTP headers)
+- Kafka messages (propagated in Kafka record headers)
+- Browser → collector (the frontend injects `traceparent` into fetch requests)
+
+This means a single user action — such as placing an order — produces a single distributed trace that spans the frontend, checkout, cart, payment, email, shipping, kafka, accounting, and fraud-detection services, visible in Jaeger as a unified trace tree.
+
+## Telemetry pipeline
+
+All services send telemetry to the **OTel Collector** (`otel-collector`). The collector accepts OTLP on two endpoints:
+
+| Protocol | Endpoint | Used by |
+|---|---|---|
+| gRPC (OTLP) | `otel-collector:4317` | Most backend services (Go, Java, Rust, Python, C#) |
+| HTTP (OTLP) | `otel-collector:4318` | Services with HTTP-only exporters (C++, PHP, Ruby, Elixir) and browser-side traces |
+
+The collector runs three pipelines defined in `src/otel-collector/otelcol-config.yml`:
+
+```
+OTLP receivers (gRPC :4317, HTTP :4318)
+         │
+         ├──[traces pipeline]────►  resourcedetection → memory_limiter → transform/sanitize_spans
+         │                                                                       │
+         │                                                         ┌─────────────┴──────────────┐
+         │                                                         ▼                            ▼
+         │                                                  jaeger:4317 (OTLP gRPC)     spanmetrics connector
+         │                                                                                       │
+         ├──[metrics pipeline]───►  docker_stats, hostmetrics, nginx, postgresql,               │
+         │                          redis, kafkametrics, httpcheck receivers                    │
+         │                                  + otlp receiver + spanmetrics ────────────────────► prometheus:9090/api/v1/otlp
+         │
+         └──[logs pipeline]──────►  resourcedetection → memory_limiter
+                                                               │
+                                                               ▼
+                                                   opensearch:9200 (index: otel-logs)
+```
+
+<Info>
+  The collector also scrapes infrastructure metrics via additional receivers: `docker_stats` (Docker container metrics), `hostmetrics` (CPU, memory, disk, network), `nginx` (image-provider status), `postgresql` (database metrics), `redis` (Valkey/cart metrics), and `kafkametrics` (broker, topic, consumer metrics). These all flow into the metrics pipeline and are stored in Prometheus.
+</Info>
+
+The `spanmetrics` connector converts trace spans into RED metrics (Rate, Errors, Duration) and forwards them into the metrics pipeline, making span-derived metrics available in Prometheus and visible in Grafana dashboards.
+
+## Grafana data sources
+
+Grafana (`grafana:3000`) reads from three backends provisioned automatically:
+
+| Data source | Backend | Content |
+|---|---|---|
+| Prometheus | `prometheus:9090` | Service metrics, span metrics, infrastructure metrics |
+| Jaeger | `jaeger:16686` | Distributed traces (linked from Grafana Explore) |
+| OpenSearch | `opensearch:9200` | Service logs (index pattern `otel-logs-*`) |

@@ -1,0 +1,54 @@
+---
+title: "Instrumentation overview"
+description: "How the OpenTelemetry Demo instruments 7+ languages to emit traces, metrics, and logs via OTLP to a central Collector."
+---
+
+The OpenTelemetry Demo (Astronomy Shop) is a distributed microservices application built in more than seven languages. Every service uses the OpenTelemetry SDK for its language to produce traces, metrics, and logs. All telemetry is exported over OTLP to a central OpenTelemetry Collector, which fans it out to the configured backends.
+
+```
+Services (7+ languages)
+  └─ OTLP (gRPC / HTTP)
+       └─ OTel Collector
+            ├─ Jaeger       (traces)
+            ├─ Prometheus   (metrics)
+            └─ OpenSearch   (logs)
+```
+
+<Note>
+  The file `otel-config.yml` at the root of the repository is a declarative SDK configuration file. It sets up the tracer provider, meter provider, logger provider, propagator, and resource detectors for services that support file-based SDK configuration — no code changes required.
+</Note>
+
+## Services and instrumentation methods
+
+| Service     | Language   | Instrumentation method              |
+| ----------- | ---------- | ----------------------------------- |
+| checkout    | Go         | Manual SDK                          |
+| ad          | Java       | Java agent (auto-instrumentation)   |
+| recommendation | Python  | Manual SDK                          |
+| frontend    | TypeScript | Auto-instrumentation + manual       |
+| accounting  | C#         | .NET auto-instrumentation           |
+| email       | Ruby       | Manual SDK                          |
+| quote       | Rust       | Manual SDK                          |
+| shipping    | Rust       | Manual SDK                          |
+
+Each instrumentation method produces the same three signal types — traces, metrics, and logs — all exported via OTLP to the Collector.
+
+## Signal overview
+
+<CardGroup cols={3}>
+  <Card title="Distributed tracing" icon="route" href="/instrumentation/traces">
+    Context propagation, span creation, and attribute conventions used across services.
+  </Card>
+  <Card title="Metrics" icon="chart-line" href="/instrumentation/metrics">
+    Custom application metrics, the spanmetrics connector, and infrastructure scraping.
+  </Card>
+  <Card title="Structured logs" icon="scroll" href="/instrumentation/logs">
+    OTLP log export and trace-log correlation via TraceID and SpanID injection.
+  </Card>
+</CardGroup>
+
+<CardGroup cols={1}>
+  <Card title="OpenTelemetry Collector" icon="server" href="/instrumentation/collector">
+    Full Collector configuration: receivers, processors, exporters, connectors, and service pipelines.
+  </Card>
+</CardGroup>

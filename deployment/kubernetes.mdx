@@ -1,0 +1,147 @@
+---
+title: "Kubernetes Deployment"
+description: "Deploy the OpenTelemetry Astronomy Shop to a Kubernetes cluster using the official Helm chart."
+---
+
+## Prerequisites
+
+- A running Kubernetes cluster (local or remote)
+- `kubectl` configured to target the cluster
+- **Helm 3** installed
+
+## Install with Helm
+
+The Astronomy Shop is published as a Helm chart in the `opentelemetry-helm` repository.
+
+<Steps>
+  <Step title="Add the Helm repository">
+    ```bash
+    helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+    helm repo update
+    ```
+  </Step>
+
+  <Step title="Install the chart">
+    Deploy the chart into a dedicated namespace:
+
+    ```bash
+    helm install opentelemetry-demo open-telemetry/opentelemetry-demo \
+      --namespace otel-demo \
+      --create-namespace
+    ```
+
+    This creates a `otel-demo` namespace and deploys all demo services, the OpenTelemetry Collector, Jaeger, Grafana, Prometheus, and OpenSearch.
+  </Step>
+
+  <Step title="Verify the deployment">
+    ```bash
+    kubectl get pods -n otel-demo
+    ```
+
+    Wait until all pods report `Running` or `Completed`.
+  </Step>
+</Steps>
+
+## Deployed services
+
+The Helm chart deploys the following into the `otel-demo` namespace:
+
+- All core demo microservices (frontend, checkout, cart, ad, payment, etc.)
+- OpenTelemetry Collector (standalone mode)
+- Jaeger (all-in-one)
+- Grafana
+- Prometheus
+- OpenSearch
+- Flagd (feature flag service) and Flagd UI
+- Kafka, Valkey, PostgreSQL, and other supporting infrastructure
+
+## Customizing with Helm values
+
+Pass a custom values file to override defaults:
+
+```bash
+helm install opentelemetry-demo open-telemetry/opentelemetry-demo \
+  --namespace otel-demo \
+  --create-namespace \
+  --values my-values.yaml
+```
+
+Common values to customize:
+
+```yaml
+# my-values.yaml
+
+# Scale down the load generator user count
+components:
+  loadgenerator:
+    env:
+      - name: LOCUST_USERS
+        value: "10"
+
+# Disable a component you don't need
+components:
+  opensearch:
+    enabled: false
+
+# Point the collector at an external backend
+opentelemetry-collector:
+  config:
+    exporters:
+      otlp:
+        endpoint: "https://your-backend.example.com:4317"
+```
+
+<Warning>
+  Modifying the collector exporter configuration will affect where all telemetry is sent. Review the collector config carefully before disabling built-in backends.
+</Warning>
+
+## Accessing the demo UI
+
+The frontend proxy service is not exposed externally by default. Use `kubectl port-forward` to access it locally:
+
+```bash
+kubectl port-forward svc/opentelemetry-demo-frontend-proxy 8080:8080 -n otel-demo
+```
+
+Then open `http://localhost:8080` in your browser.
+
+### Individual UI endpoints
+
+| Interface | Port-forward command | Local URL |
+|---|---|---|
+| Webstore | `kubectl port-forward svc/opentelemetry-demo-frontend-proxy 8080:8080 -n otel-demo` | `http://localhost:8080` |
+| Jaeger UI | `kubectl port-forward svc/opentelemetry-demo-jaeger 16686:16686 -n otel-demo` | `http://localhost:16686` |
+| Grafana | `kubectl port-forward svc/opentelemetry-demo-grafana 3000:80 -n otel-demo` | `http://localhost:3000` |
+| Prometheus | `kubectl port-forward svc/opentelemetry-demo-prometheus 9090:9090 -n otel-demo` | `http://localhost:9090` |
+
+### Using a LoadBalancer
+
+To expose the frontend proxy externally, override the service type in your values file:
+
+```yaml
+components:
+  frontendProxy:
+    service:
+      type: LoadBalancer
+```
+
+## Generating Kubernetes manifests
+
+If you prefer raw manifests over Helm, the repository includes a pre-generated file at `kubernetes/opentelemetry-demo.yaml`. You can apply it directly:
+
+```bash
+kubectl apply -f kubernetes/opentelemetry-demo.yaml
+```
+
+To regenerate the manifests from the latest chart version:
+
+```bash
+make generate-kubernetes-manifests
+```
+
+## Uninstalling
+
+```bash
+helm uninstall opentelemetry-demo -n otel-demo
+kubectl delete namespace otel-demo
+```

@@ -1,0 +1,351 @@
+---
+title: "OpenTelemetry Collector"
+description: "Full configuration reference for the OTel Collector used in the demo: receivers, processors, exporters, connectors, and service pipelines."
+---
+
+The OpenTelemetry Collector is the central hub for all telemetry in the Astronomy Shop. Services export traces, metrics, and logs to it over OTLP; the Collector processes, transforms, and routes them to Jaeger, Prometheus, and OpenSearch.
+
+## Full configuration
+
+The file below is the complete `otelcol-config.yml` shipped with the demo:
+
+```yaml
+# src/otel-collector/otelcol-config.yml
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: ${env:OTEL_COLLECTOR_HOST}:${env:OTEL_COLLECTOR_PORT_GRPC}
+      http:
+        endpoint: ${env:OTEL_COLLECTOR_HOST}:${env:OTEL_COLLECTOR_PORT_HTTP}
+        cors:
+          allowed_origins:
+            - "http://*"
+            - "https://*"
+  httpcheck/frontend-proxy:
+    targets:
+      - endpoint: http://${env:FRONTEND_PROXY_ADDR}
+  nginx:
+    endpoint: http://${env:IMAGE_PROVIDER_HOST}:${env:IMAGE_PROVIDER_PORT}/status
+    collection_interval: 10s
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    api_version: "1.44"
+  kafkametrics:
+    scrapers:
+      - brokers
+      - topics
+      - consumers
+    brokers:
+      - ${KAFKA_ADDR}
+    collection_interval: 10s
+  postgresql:
+    endpoint: ${POSTGRES_HOST}:${POSTGRES_PORT}
+    username: root
+    password: ${POSTGRES_PASSWORD}
+    metrics:
+      postgresql.blks_hit:
+        enabled: true
+      postgresql.blks_read:
+        enabled: true
+      postgresql.tup_fetched:
+        enabled: true
+      postgresql.tup_returned:
+        enabled: true
+      postgresql.tup_inserted:
+        enabled: true
+      postgresql.tup_updated:
+        enabled: true
+      postgresql.tup_deleted:
+        enabled: true
+      postgresql.deadlocks:
+        enabled: true
+    tls:
+      insecure: true
+  redis:
+    endpoint: "valkey-cart:6379"
+    username: "valkey"
+    collection_interval: 10s
+  hostmetrics:
+    root_path: /hostfs
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+          system.cpu.logical.count:
+            enabled: true
+      disk:
+      load:
+      filesystem:
+        exclude_mount_points:
+          mount_points:
+            - /dev/*
+            - /proc/*
+            - /sys/*
+            - /run/k3s/containerd/*
+            - /var/lib/docker/*
+            - /var/lib/kubelet/*
+            - /snap/*
+          match_type: regexp
+        exclude_fs_types:
+          fs_types:
+            - autofs
+            - binfmt_misc
+            - bpf
+            - cgroup2
+            - configfs
+            - debugfs
+            - devpts
+            - devtmpfs
+            - fusectl
+            - hugetlbfs
+            - iso9660
+            - mqueue
+            - nsfs
+            - overlay
+            - proc
+            - procfs
+            - pstore
+            - rpc_pipefs
+            - securityfs
+            - selinuxfs
+            - squashfs
+            - sysfs
+            - tracefs
+          match_type: strict
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+          system.memory.limit:
+            enabled: true
+      network:
+      paging:
+        metrics:
+          system.paging.usage:
+            enabled: true
+      processes:
+      process:
+        mute_process_exe_error: true
+        mute_process_io_error: true
+        mute_process_user_error: true
+      system:
+        metrics:
+          system.uptime:
+            enabled: true
+
+exporters:
+  debug:
+  otlp_grpc/jaeger:
+    endpoint: "jaeger:4317"
+    tls:
+      insecure: true
+    sending_queue:
+      batch:
+  otlp_http/prometheus:
+    endpoint: "http://prometheus:9090/api/v1/otlp"
+    tls:
+      insecure: true
+    sending_queue:
+      batch:
+  opensearch:
+    logs_index: otel-logs
+    logs_index_time_format: "yyyy-MM-dd"
+    http:
+      endpoint: "http://opensearch:9200"
+      tls:
+        insecure: true
+    sending_queue:
+      num_consumers: 10
+      queue_size: 1000
+      batch:
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+  resourcedetection:
+    detectors: [env, docker, system]
+  transform/sanitize_spans:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - set(span.attributes["http.route"], "/api/cart") where
+            span.kind == SPAN_KIND_SERVER and
+            resource.attributes["service.name"] == "frontend" and
+            span.attributes["http.route"] == nil and
+            IsMatch(span.attributes["http.target"], "\\/api\\/cart")
+          - set(span.attributes["http.route"], "/api/checkout") where
+            span.kind == SPAN_KIND_SERVER and
+            resource.attributes["service.name"] == "frontend" and
+            span.attributes["http.route"] == nil and
+            IsMatch(span.attributes["http.target"], "\\/api\\/checkout")
+          - set(span.attributes["http.route"], "/api/products/{productId}") where
+            span.kind == SPAN_KIND_SERVER and
+            resource.attributes["service.name"] == "frontend" and
+            span.attributes["http.route"] == nil and
+            IsMatch(span.attributes["http.target"], "\\/api\\/products\\/.*")
+          - set(span.attributes["http.route"], "/api/recommendations") where
+            span.kind == SPAN_KIND_SERVER and
+            resource.attributes["service.name"] == "frontend" and
+            span.attributes["http.route"] == nil and
+            IsMatch(span.attributes["http.target"], "\\/api\\/recommendations")
+          - set(span.attributes["http.route"], "/api/data") where
+            span.kind == SPAN_KIND_SERVER and
+            resource.attributes["service.name"] == "frontend" and
+            span.attributes["http.route"] == nil and
+            IsMatch(span.attributes["http.target"], "\\/api\\/data.*")
+          - set_semconv_span_name("1.37.0", "original_span_name")
+
+connectors:
+  spanmetrics:
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resourcedetection, memory_limiter, transform/sanitize_spans]
+      exporters: [otlp_grpc/jaeger, debug, spanmetrics]
+    metrics:
+      receivers: [docker_stats, httpcheck/frontend-proxy, hostmetrics, nginx,
+                  otlp, postgresql, redis, spanmetrics, kafkametrics]
+      processors: [resourcedetection, memory_limiter]
+      exporters: [otlp_http/prometheus, debug]
+    logs:
+      receivers: [otlp]
+      processors: [resourcedetection, memory_limiter]
+      exporters: [opensearch, debug]
+  telemetry:
+    metrics:
+      readers:
+        - periodic:
+            exporter:
+              otlp:
+                protocol: http/protobuf
+                endpoint: http://${env:OTEL_COLLECTOR_HOST}:${env:OTEL_COLLECTOR_PORT_HTTP}
+    logs:
+      processors:
+        - batch:
+            exporter:
+              otlp:
+                protocol: http/protobuf
+                endpoint: http://${env:OTEL_COLLECTOR_HOST}:${env:OTEL_COLLECTOR_PORT_HTTP}
+```
+
+## Receivers
+
+Receivers are the entry points for telemetry data.
+
+| Receiver | Protocol / source | Purpose |
+| --- | --- | --- |
+| `otlp` (gRPC + HTTP) | OTLP from services | Ingests all traces, metrics, and logs from application services. CORS is enabled on the HTTP endpoint so browser clients can push directly. |
+| `httpcheck/frontend-proxy` | HTTP health poll | Generates an up/down metric for the Envoy frontend proxy. |
+| `nginx` | nginx stub status | Collects nginx connection and request metrics from the image provider. |
+| `docker_stats` | Docker socket | Container-level CPU, memory, and network stats. |
+| `kafkametrics` | Kafka broker API | Broker info, topic partition offsets, consumer group lag. |
+| `postgresql` | PostgreSQL wire protocol | Block I/O, tuple operations, and deadlock counters. |
+| `redis` | Redis/Valkey protocol | Memory usage, connected clients, and command throughput. |
+| `hostmetrics` | Host filesystem (`/hostfs`) | CPU, disk, load, filesystem, memory, network, paging, processes, and system uptime. |
+
+## Processors
+
+Processors transform or filter telemetry before it reaches exporters.
+
+### `memory_limiter`
+
+Prevents the Collector from consuming too much memory. It checks memory usage every 5 seconds and refuses new data if usage exceeds 80% of the limit, with a 25% spike allowance.
+
+```yaml
+memory_limiter:
+  check_interval: 5s
+  limit_percentage: 80
+  spike_limit_percentage: 25
+```
+
+### `resourcedetection`
+
+Enriches every telemetry record with resource attributes detected from the environment, Docker labels, and the host. This adds attributes like `host.name`, `container.id`, and any `OTEL_RESOURCE_ATTRIBUTES` environment variables.
+
+```yaml
+resourcedetection:
+  detectors: [env, docker, system]
+```
+
+### `transform/sanitize_spans`
+
+Backfills missing `http.route` attributes on Next.js frontend spans, then normalizes all span names to OpenTelemetry semantic conventions. Without this processor, high-cardinality span names (e.g., one per URL parameter value) would cause a cardinality explosion in the spanmetrics-derived Prometheus metrics.
+
+See [Distributed tracing — Sanitizing Next.js span names](/instrumentation/traces#sanitizing-nextjs-span-names) for the full statement list.
+
+## Exporters
+
+| Exporter | Destination | Signal |
+| --- | --- | --- |
+| `otlp_grpc/jaeger` | `jaeger:4317` | Traces |
+| `otlp_http/prometheus` | `prometheus:9090/api/v1/otlp` | Metrics |
+| `opensearch` | `opensearch:9200` | Logs (index `otel-logs-yyyy-MM-dd`) |
+| `debug` | Collector stdout | All signals (development aid) |
+
+The `opensearch` exporter uses a rolling daily index (`logs_index_time_format: "yyyy-MM-dd"`) and an explicit queue configuration to work around a known upstream issue with the default consumer count.
+
+## Connectors
+
+Connectors link two pipelines together. The `spanmetrics` connector reads spans from the traces pipeline and produces RED metrics (request rate, error rate, duration) into the metrics pipeline.
+
+```yaml
+connectors:
+  spanmetrics:
+```
+
+In the `service.pipelines` section, `spanmetrics` appears as both an exporter in `traces` and a receiver in `metrics`:
+
+```yaml
+traces:
+  exporters: [otlp_grpc/jaeger, debug, spanmetrics]
+metrics:
+  receivers: [..., spanmetrics, ...]
+```
+
+## Service pipelines
+
+```
+traces pipeline:
+  otlp → resourcedetection → memory_limiter → transform/sanitize_spans
+       → jaeger (OTLP gRPC) + debug + spanmetrics (connector)
+
+metrics pipeline:
+  docker_stats + httpcheck + hostmetrics + nginx + otlp
+  + postgresql + redis + spanmetrics + kafkametrics
+       → resourcedetection → memory_limiter
+       → prometheus (OTLP HTTP) + debug
+
+logs pipeline:
+  otlp → resourcedetection → memory_limiter
+       → opensearch + debug
+```
+
+## Extras configuration
+
+The file `src/otel-collector/otelcol-config-extras.yml` is merged into the base configuration at startup. It is intentionally empty (apart from comments) and is intended for user customizations — for example, adding an additional OTLP HTTP exporter to forward data to your own observability backend:
+
+```yaml
+# src/otel-collector/otelcol-config-extras.yml
+
+## Example: forward traces to your own OTLP HTTP backend
+#  exporters:
+#    otlp_http/example:
+#      endpoint: <your-endpoint-url>
+#
+#  service:
+#    pipelines:
+#      traces:
+#        exporters: [spanmetrics, otlp_http/example]
+```
+
+<Warning>
+  If you override the `traces` pipeline exporters in the extras file, you must keep `spanmetrics` in the exporters list. Removing it breaks the metrics pipeline, which depends on the connector as a receiver.
+</Warning>

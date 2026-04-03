@@ -1,97 +1,73 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "OpenTelemetry Astronomy Shop"
+description: "A production-grade, polyglot microservices demo showcasing real-world OpenTelemetry instrumentation across traces, metrics, and logs."
 ---
 
-## Setting up
+The OpenTelemetry Astronomy Shop is a microservice-based distributed system designed to demonstrate how OpenTelemetry works in a realistic environment. It spans 28 services written in Go, Java, Python, TypeScript, C#, Ruby, Elixir, Rust, PHP, C++, and JavaScript — each instrumented to emit traces, metrics, and logs through a unified OpenTelemetry Collector pipeline.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Deploy the demo locally in minutes using Docker Compose.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Deploy on Kubernetes" icon="cloud" href="/deployment/kubernetes">
+    Run the full stack on Kubernetes with Helm.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Architecture Overview" icon="diagram-project" href="/architecture/overview">
+    Understand the system's services and how they connect.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="OTel Instrumentation" icon="chart-mixed" href="/instrumentation/overview">
+    Explore how each language implements traces, metrics, and logs.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What you can explore
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="Distributed Tracing" icon="timeline" href="/instrumentation/traces">
+    Follow requests across 28 services with end-to-end trace context propagation.
+  </Card>
+  <Card title="Metrics Pipeline" icon="gauge" href="/instrumentation/metrics">
+    See how services emit custom metrics and how the Collector routes them to Prometheus.
+  </Card>
+  <Card title="Structured Logs" icon="file-lines" href="/instrumentation/logs">
+    Correlate logs with traces using OTLP log export to OpenSearch.
+  </Card>
+  <Card title="Feature Flags" icon="flag" href="/feature-flags/overview">
+    Trigger real failure scenarios like memory leaks, payment failures, and Kafka lag spikes.
+  </Card>
+  <Card title="Grafana Dashboards" icon="chart-bar" href="/backends/grafana">
+    Pre-built dashboards for service health, RED metrics, and infrastructure.
+  </Card>
+  <Card title="Jaeger Tracing UI" icon="magnifying-glass" href="/backends/jaeger">
+    Query and visualize distributed traces across all services.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started in 3 steps
 
-## Need inspiration?
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/open-telemetry/opentelemetry-demo.git
+    cd opentelemetry-demo
+    ```
+  </Step>
+  <Step title="Start the demo">
+    ```bash
+    make start
+    ```
+    Docker Compose pulls all images and starts 28+ services, the OTel Collector, and all observability backends.
+  </Step>
+  <Step title="Explore the interfaces">
+    Once running, open your browser:
+    - **Astronomy Shop**: [http://localhost:8080](http://localhost:8080)
+    - **Jaeger UI**: [http://localhost:8080/jaeger/ui](http://localhost:8080/jaeger/ui)
+    - **Grafana**: [http://localhost:8080/grafana](http://localhost:8080/grafana)
+    - **Feature Flags**: [http://localhost:8080/feature](http://localhost:8080/feature)
+    - **Load Generator**: [http://localhost:8080/loadgen](http://localhost:8080/loadgen)
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Note>
+  The demo requires Docker and Docker Compose v2.0.0+. First-time startup may take several minutes as images are pulled and built.
+</Note>

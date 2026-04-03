@@ -1,0 +1,236 @@
+---
+title: "Failure Scenarios"
+description: "Use feature flags to inject faults into the OpenTelemetry Demo and observe them in traces, metrics, and logs."
+---
+
+Each feature flag in the OpenTelemetry Demo enables a specific failure scenario. Toggling a flag causes the affected service to behave abnormally, producing observable signals — error spans, metric anomalies, and log entries — that you can explore in Jaeger, Grafana, and other tools in the demo stack.
+
+<Tip>
+  Failure scenarios are a practical way to practice with observability tools. Enable a flag, then challenge yourself to locate the problem using only the telemetry data in Jaeger and Grafana before reading the description.
+</Tip>
+
+## Service failures
+
+These flags cause services to return errors on requests, producing failed spans and driving up error rates.
+
+<AccordionGroup>
+  <Accordion title="cartFailure">
+    **What it does:** The cart service returns errors on all requests.
+
+    **Observable symptoms:**
+    - Error spans appear in Jaeger on traces that include the cart service (e.g., checkout, add-to-cart).
+    - The frontend displays errors when users attempt to view or modify their cart.
+    - Error rate metrics spike in the Grafana service dashboard.
+
+    **Where to observe:** Jaeger → search for traces with errors on the `cartservice`; Grafana → service error rate panels.
+  </Accordion>
+
+  <Accordion title="adFailure">
+    **What it does:** The ad service returns errors for every ad request.
+
+    **Observable symptoms:**
+    - Error spans on the `adservice` are visible in Jaeger.
+    - Ad-related spans show `ERROR` status in trace waterfall views.
+
+    **Where to observe:** Jaeger → traces from `frontend` that call `adservice`.
+  </Accordion>
+
+  <Accordion title="paymentFailure">
+    **What it does:** The payment service fails charge requests at a configurable rate. Available variants: `100%`, `90%`, `75%`, `50%`, `25%`, `10%`, `off`.
+
+    **Observable symptoms:**
+    - A fraction of checkout traces will contain a failed payment span, matching the selected percentage.
+    - Error spans appear in Jaeger on the `paymentservice`.
+    - Partial failure rates (e.g., `50%`) are useful for observing how error rate metrics respond to gradual degradation.
+
+    **Where to observe:** Jaeger → search for traces containing `paymentservice` with `ERROR` status; Grafana → checkout success rate panel.
+  </Accordion>
+
+  <Accordion title="paymentUnreachable">
+    **What it does:** The payment service becomes entirely unavailable — all calls fail with a connectivity error rather than an application error.
+
+    **Observable symptoms:**
+    - All checkout traces fail at the payment step.
+    - Spans show connection-refused or timeout errors rather than business logic errors, distinguishing this from `paymentFailure`.
+
+    **Where to observe:** Jaeger → `checkoutservice` traces; error message in span attributes will differ from `paymentFailure`.
+  </Accordion>
+
+  <Accordion title="productCatalogFailure">
+    **What it does:** The product catalog service returns an error for a specific product ID.
+
+    **Observable symptoms:**
+    - Traces that fetch the affected product show an error span on `productcatalogservice`.
+    - Other products continue to load normally, making this a targeted failure rather than a full outage.
+
+    **Where to observe:** Jaeger → filter traces by `productcatalogservice` with error status.
+  </Accordion>
+</AccordionGroup>
+
+## Resource exhaustion
+
+These flags cause a service to consume excessive CPU, memory, or trigger garbage collection pauses — without necessarily returning errors.
+
+<AccordionGroup>
+  <Accordion title="adManualGc">
+    **What it does:** Forces full manual garbage collection cycles in the ad service (Java/JVM).
+
+    **Observable symptoms:**
+    - Stop-The-World GC pauses appear as latency spikes in ad service traces. Spans that normally complete in milliseconds may take hundreds of milliseconds or longer.
+    - GC-related spans or events may appear within the trace timeline.
+
+    **Where to observe:** Jaeger → ad service traces; look for unusually long spans during GC pause windows. Grafana → JVM metrics dashboard if available.
+  </Accordion>
+
+  <Accordion title="adHighCpu">
+    **What it does:** Triggers artificially high CPU load in the ad service.
+
+    **Observable symptoms:**
+    - CPU utilization for the `adservice` container spikes, visible in infrastructure monitoring.
+    - May produce increased latency on ad requests due to CPU contention.
+
+    **Where to observe:** Grafana → infrastructure / container CPU dashboard; filter by `adservice`.
+  </Accordion>
+
+  <Accordion title="emailMemoryLeak">
+    **What it does:** Introduces a memory leak in the email service at a configurable rate. Variants: `off`, `1x`, `10x`, `100x`, `1000x`, `10000x` (multiplier on leak severity).
+
+    **Observable symptoms:**
+    - Memory consumption of the email service container grows continuously over time.
+    - At high multipliers (`1000x`, `10000x`), the process may OOM-crash and restart.
+    - Memory growth is visible in Docker stats, host-level metrics, or Grafana container memory panels.
+
+    **Where to observe:** Grafana → container / process memory usage panels; `docker stats` output.
+
+    <Warning>
+      High multipliers (`10000x`) can cause rapid OOM crashes and frequent pod or container restarts. Start with `1x` or `10x` to observe gradual memory growth.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+## Infrastructure problems
+
+<AccordionGroup>
+  <Accordion title="kafkaQueueProblems">
+    **What it does:** Overloads the Kafka queue with excess messages while simultaneously introducing a delay on the consumer side, creating a consumer lag spike.
+
+    **Observable symptoms:**
+    - Kafka consumer lag grows rapidly and is visible in Grafana's Kafka metrics dashboard.
+    - Messages pile up in the queue faster than they are processed.
+    - Downstream services that depend on Kafka (e.g., order processing) may exhibit increased end-to-end latency.
+
+    **Where to observe:** Grafana → Kafka dashboard → consumer group lag panels.
+  </Accordion>
+</AccordionGroup>
+
+## Frontend issues
+
+<AccordionGroup>
+  <Accordion title="imageSlowLoad">
+    **What it does:** Introduces an artificial delay before serving product images in the frontend. Variants: `10sec` (10-second delay), `5sec` (5-second delay), `off`.
+
+    **Observable symptoms:**
+    - Pages load text content immediately but images appear after the configured delay.
+    - Browser-side resource timing shows long image load durations.
+    - User-perceived latency increases significantly; this is visible in frontend performance traces if browser instrumentation is enabled.
+
+    **Where to observe:** Browser DevTools → Network tab; frontend traces in Jaeger if browser instrumentation is active.
+  </Accordion>
+
+  <Accordion title="loadGeneratorFloodHomepage">
+    **What it does:** Instructs the load generator to flood the frontend homepage with a large volume of requests.
+
+    **Observable symptoms:**
+    - Request throughput for the `frontend` service spikes dramatically.
+    - Span metric dashboards in Grafana show a sudden increase in request rate.
+    - May expose performance bottlenecks or resource contention under load.
+
+    **Where to observe:** Grafana → span metrics / request rate dashboards; Jaeger → high volume of homepage traces.
+  </Accordion>
+</AccordionGroup>
+
+## LLM issues
+
+<AccordionGroup>
+  <Accordion title="llmInaccurateResponse">
+    **What it does:** Causes the LLM integration to return an inaccurate product summary specifically for product ID `L9ECAV7KIM`.
+
+    **Observable symptoms:**
+    - The product summary displayed for that product is incorrect or nonsensical.
+    - Useful for testing AI/LLM observability patterns: spans for the LLM call complete successfully (no error status), but the *content* of the response is wrong — a correctness failure rather than an availability failure.
+
+    **Where to observe:** Jaeger → traces for product page loads involving `L9ECAV7KIM`; LLM span attributes showing the response content.
+  </Accordion>
+
+  <Accordion title="llmRateLimitError">
+    **What it does:** Makes the LLM integration intermittently return a rate limit error.
+
+    **Observable symptoms:**
+    - Some LLM calls return a rate limit error response rather than a product summary.
+    - Error spans appear on LLM-related service calls.
+    - Useful for observing retry logic and error propagation in AI-augmented services.
+
+    **Where to observe:** Jaeger → traces containing LLM calls with error status; check span attributes for rate limit error messages.
+  </Accordion>
+</AccordionGroup>
+
+## Cache & recommendation issues
+
+<AccordionGroup>
+  <Accordion title="recommendationCacheFailure">
+    **What it does:** Fails cache lookups in the recommendation service, forcing every recommendation request to bypass the cache and fall through to the underlying data source.
+
+    **Observable symptoms:**
+    - Cache miss spans or errors are visible on `recommendationservice` traces in Jaeger.
+    - Recommendation response latency may increase due to the loss of cache efficiency.
+
+    **Where to observe:** Jaeger → `recommendationservice` traces; look for cache-related error spans or increased span durations.
+  </Accordion>
+</AccordionGroup>
+
+## Kubernetes-specific
+
+<AccordionGroup>
+  <Accordion title="failedReadinessProbe">
+    **What it does:** Causes the cart service's Kubernetes readiness probe to fail.
+
+    **Observable symptoms:**
+    - Kubernetes marks the cart service pod as not ready, removing it from the service's endpoint list.
+    - Kubernetes may restart the pod repeatedly if the probe continues to fail.
+    - `kubectl get pods` shows the cart service pod in a non-ready state.
+
+    **Where to observe:** `kubectl describe pod <cart-pod>` → Events section; Grafana → Kubernetes pod status panels.
+
+    <Warning>
+      This flag only has a visible effect when running the demo on Kubernetes. In Docker Compose mode, there is no readiness probe mechanism, so no symptoms will appear.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+## Step-by-step example: partial payment failures
+
+This walkthrough shows how to enable the `paymentFailure` flag at 50% and observe the resulting errors in Jaeger.
+
+<Steps>
+  <Step title="Open the Feature Flags UI">
+    Navigate to [http://localhost:8080/feature](http://localhost:8080/feature).
+  </Step>
+  <Step title="Enable paymentFailure at 50%">
+    Find the `paymentFailure` flag. Select the `50%` variant from the dropdown and save.
+  </Step>
+  <Step title="Generate checkout traffic">
+    Open the demo storefront at [http://localhost:8080](http://localhost:8080), add items to your cart, and complete several checkouts. Alternatively, let the load generator run — it will produce checkout requests automatically.
+  </Step>
+  <Step title="Open Jaeger">
+    Navigate to [http://localhost:8080/jaeger](http://localhost:8080/jaeger). Select the `checkoutservice` from the **Service** dropdown and click **Find Traces**.
+  </Step>
+  <Step title="Identify failing traces">
+    Traces with a failed payment charge will show an error indicator. Click into a failing trace and expand the `paymentservice` span to see the error status and message in the span attributes.
+  </Step>
+  <Step title="Compare with successful traces">
+    Click into a successful trace from the same time window. The `paymentservice` span will show an `OK` status with no error attributes — confirming that only ~50% of requests are failing.
+  </Step>
+  <Step title="Restore normal behavior">
+    Return to the Feature Flags UI, set `paymentFailure` back to `off`, and save.
+  </Step>
+</Steps>

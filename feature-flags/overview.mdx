@@ -1,0 +1,125 @@
+---
+title: "Feature Flags"
+description: "Manage and toggle feature flags in the OpenTelemetry Demo using OpenFeature and flagd."
+---
+
+The OpenTelemetry Demo uses [OpenFeature](https://openfeature.dev/) and [flagd](https://flagd.dev/) to implement feature flag management across its services. Feature flags let you enable failure scenarios, stress tests, and experimental behaviors at runtime — without redeploying the demo.
+
+## How it works
+
+The flag configuration lives in `src/flagd/demo.flagd.json`. The `flagd` service reads this file and exposes flag evaluations over gRPC. Each demo service that participates in flag evaluation uses the OpenFeature SDK with the flagd provider to query flag state at runtime.
+
+```
+demo.flagd.json  →  flagd (gRPC)  →  OpenFeature SDK (per service)
+```
+
+<Note>
+  All feature flags are powered by the [OpenFeature flagd provider](https://flagd.dev/). OpenFeature defines a vendor-neutral SDK interface; flagd is the backing evaluation engine.
+</Note>
+
+## Feature Flags UI
+
+The Feature Flags UI is accessible at **http://localhost:8080/feature** when the demo is running. It provides a web interface for toggling flags without editing configuration files directly.
+
+The UI also exposes a REST API for programmatic control:
+
+```bash
+# Read current flag state
+curl http://localhost:8080/feature/api/read | jq
+
+# Write new flag configuration
+curl --header "Content-Type: application/json" \
+  --request POST \
+  --data '{"data": { ... }}' \
+  http://localhost:8080/feature/api/write
+```
+
+## Toggling flags via the UI
+
+<Steps>
+  <Step title="Open the Feature Flags UI">
+    Navigate to [http://localhost:8080/feature](http://localhost:8080/feature) in your browser.
+  </Step>
+  <Step title="Locate the flag">
+    Find the flag you want to toggle in the list. Each flag shows its current variant and description.
+  </Step>
+  <Step title="Select a variant">
+    Use the dropdown or toggle to select the desired variant (e.g., `on`, `off`, or a percentage value like `50%`).
+  </Step>
+  <Step title="Save the change">
+    Click **Save**. The flagd service picks up the change and begins serving the new variant immediately — no restart required.
+  </Step>
+</Steps>
+
+## Available feature flags
+
+All flags are defined in `src/flagd/demo.flagd.json` and default to `off`.
+
+<AccordionGroup>
+  <Accordion title="LLM flags">
+    | Flag | Default | Description |
+    |------|---------|-------------|
+    | `llmInaccurateResponse` | `off` | LLM returns an inaccurate product summary for product ID `L9ECAV7KIM` |
+    | `llmRateLimitError` | `off` | LLM intermittently returns a rate limit error |
+  </Accordion>
+
+  <Accordion title="Service failure flags">
+    | Flag | Default | Variants | Description |
+    |------|---------|----------|-------------|
+    | `productCatalogFailure` | `off` | `on`, `off` | Fail product catalog service on a specific product |
+    | `recommendationCacheFailure` | `off` | `on`, `off` | Fail recommendation service cache |
+    | `adFailure` | `off` | `on`, `off` | Fail ad service |
+    | `cartFailure` | `off` | `on`, `off` | Fail cart service |
+    | `paymentFailure` | `off` | `100%`, `90%`, `75%`, `50%`, `25%`, `10%`, `off` | Fail payment service charge requests at the given percentage rate |
+    | `paymentUnreachable` | `off` | `on`, `off` | Payment service is unavailable |
+  </Accordion>
+
+  <Accordion title="Resource exhaustion flags">
+    | Flag | Default | Description |
+    |------|---------|-------------|
+    | `adManualGc` | `off` | Triggers full manual garbage collections in the ad service |
+    | `adHighCpu` | `off` | Triggers high CPU load in the ad service |
+    | `emailMemoryLeak` | `off` | Memory leak in the email service (variants: `off`, `1x`, `10x`, `100x`, `1000x`, `10000x`) |
+  </Accordion>
+
+  <Accordion title="Infrastructure flags">
+    | Flag | Default | Description |
+    |------|---------|-------------|
+    | `kafkaQueueProblems` | `off` | Overloads Kafka queue while simultaneously introducing a consumer-side delay, leading to a lag spike |
+  </Accordion>
+
+  <Accordion title="Frontend flags">
+    | Flag | Default | Variants | Description |
+    |------|---------|----------|-------------|
+    | `imageSlowLoad` | `off` | `10sec`, `5sec`, `off` | Slow loading images in the frontend |
+    | `loadGeneratorFloodHomepage` | `off` | `on`, `off` | Flood the frontend with a large amount of requests |
+  </Accordion>
+
+  <Accordion title="Kubernetes flags">
+    | Flag | Default | Description |
+    |------|---------|-------------|
+    | `failedReadinessProbe` | `off` | Readiness probe failure for cart service |
+  </Accordion>
+</AccordionGroup>
+
+## Flag configuration format
+
+Flags are defined in JSON using the [flagd schema](https://flagd.dev/schema/v0/flags.json). Each flag specifies a set of typed variants and a default:
+
+```json
+{
+  "$schema": "https://flagd.dev/schema/v0/flags.json",
+  "flags": {
+    "paymentFailure": {
+      "description": "Fail payment service charge requests n%",
+      "state": "ENABLED",
+      "variants": {
+        "100%": 1,
+        "50%": 0.5,
+        "off": 0
+      },
+      "defaultVariant": "off"
+    }
+  }
+}
+```

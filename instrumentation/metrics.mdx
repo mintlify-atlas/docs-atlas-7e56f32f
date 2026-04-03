@@ -1,0 +1,197 @@
+---
+title: "Metrics"
+description: "Custom application metrics, the spanmetrics connector, and infrastructure scraping in the OpenTelemetry Demo."
+---
+
+The demo produces metrics from three sources: application code using OTel SDK meters, the `spanmetrics` Collector connector that derives RED metrics from trace spans, and infrastructure receivers that scrape Docker, Kafka, PostgreSQL, Redis, nginx, and host metrics.
+
+All metrics flow through the OTel Collector and are exported to Prometheus via OTLP remote write.
+
+## Application metrics
+
+<Tabs>
+  <Tab title="Python">
+    The recommendation service defines its meters in a dedicated `metrics.py` module and initializes them at startup.
+
+    **`src/recommendation/metrics.py`** — meter definitions:
+
+    ```python
+    def init_metrics(meter):
+
+        # Recommendations counter
+        app_recommendations_counter = meter.create_counter(
+            'app_recommendations_counter',
+            unit='recommendations',
+            description="Counts the total number of given recommendations"
+        )
+
+        rec_svc_metrics = {
+            "app_recommendations_counter": app_recommendations_counter,
+        }
+
+        return rec_svc_metrics
+    ```
+
+    **`src/recommendation/recommendation_server.py`** — meter initialization and recording:
+
+    ```python
+    # Obtain a meter from the configured provider
+    meter = metrics.get_meter_provider().get_meter(service_name)
+    rec_svc_metrics = init_metrics(meter)
+
+    # ...
+
+    class RecommendationService(demo_pb2_grpc.RecommendationServiceServicer):
+        def ListRecommendations(self, request, context):
+            prod_list = get_product_list(request.product_ids)
+            # Increment the counter, tagged by recommendation type
+            rec_svc_metrics["app_recommendations_counter"].add(
+                len(prod_list),
+                {'recommendation.type': 'catalog'}
+            )
+            return response
+    ```
+  </Tab>
+  <Tab title="Go">
+    The checkout service initializes an OTLP gRPC metric exporter and a `MeterProvider` with a periodic reader:
+
+    ```go
+    // src/checkout/main.go
+    func initMeterProvider() *sdkmetric.MeterProvider {
+        ctx := context.Background()
+
+        exporter, err := otlpmetricgrpc.New(ctx)
+        if err != nil {
+            logger.Error(fmt.Sprintf("new otlp metric grpc exporter failed: %v", err))
+        }
+
+        mp := sdkmetric.NewMeterProvider(
+            sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter)),
+            sdkmetric.WithResource(initResource()),
+        )
+        otel.SetMeterProvider(mp)
+        return mp
+    }
+    ```
+
+    Go runtime metrics (GC, goroutines, memory) are collected via the `runtime` instrumentation package:
+
+    ```go
+    err := runtime.Start(runtime.WithMinimumReadMemStatsInterval(time.Second))
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    The frontend `InstrumentationMiddleware` creates a counter for API requests:
+
+    ```typescript
+    // src/frontend/utils/telemetry/InstrumentationMiddleware.ts
+    const meter = metrics.getMeter('frontend');
+    const requestCounter = meter.createCounter('app.frontend.requests');
+
+    // Incremented on every API handler invocation
+    requestCounter.add(1, { method, target, status: httpStatus });
+    ```
+
+    The Node.js SDK sets up a periodic OTLP metric exporter automatically:
+
+    ```javascript
+    // src/frontend/utils/telemetry/Instrumentation.js
+    metricReader: new PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter(),
+    }),
+    ```
+  </Tab>
+</Tabs>
+
+## Key custom metrics
+
+| Metric name | Type | Service | Description |
+| --- | --- | --- | --- |
+| `app_recommendations_counter` | Counter | recommendation | Total recommendations served, labeled by `recommendation.type` |
+| `app.frontend.requests` | Counter | frontend | Total API requests, labeled by `method`, `target`, and `status` |
+
+## Spanmetrics connector
+
+The `spanmetrics` Collector connector reads every trace span that passes through the traces pipeline and automatically generates metrics from them. No changes to application code are needed.
+
+Generated metric names follow the pattern `traces_span_metrics_*` and include:
+
+- **Request rate** — spans per second per operation
+- **Error rate** — error spans per second per operation
+- **Duration** — latency histograms per operation (p50, p95, p99)
+
+```yaml
+# src/otel-collector/otelcol-config.yml
+connectors:
+  spanmetrics:
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resourcedetection, memory_limiter, transform/sanitize_spans]
+      exporters: [otlp_grpc/jaeger, debug, spanmetrics]  # spanmetrics is also an exporter here
+    metrics:
+      receivers: [docker_stats, httpcheck/frontend-proxy, hostmetrics, nginx,
+                  otlp, postgresql, redis, spanmetrics, kafkametrics]
+      processors: [resourcedetection, memory_limiter]
+      exporters: [otlp_http/prometheus, debug]
+```
+
+<Note>
+  The `spanmetrics` connector appears as an exporter in the traces pipeline and as a receiver in the metrics pipeline. This is how the Collector connects the two signal types internally without any external hops.
+</Note>
+
+## Infrastructure metrics
+
+The Collector scrapes infrastructure metrics from multiple sources and feeds them into the same metrics pipeline:
+
+| Receiver | Source | Metrics |
+| --- | --- | --- |
+| `docker_stats` | Docker daemon socket | Container CPU, memory, network I/O |
+| `hostmetrics` | `/hostfs` (host bind-mount) | CPU, disk, load, filesystem, memory, network, paging, processes |
+| `nginx` | nginx `/status` endpoint | Active connections, requests per second |
+| `kafkametrics` | Kafka broker | Broker info, topic offsets, consumer lag |
+| `postgresql` | PostgreSQL | Block hits/reads, tuple operations, deadlocks |
+| `redis` | Valkey (Redis-compatible) | Memory, connections, commands |
+| `httpcheck/frontend-proxy` | HTTP health check | Up/down status for the frontend proxy |
+
+The `hostmetrics` receiver configuration enables several opt-in metrics:
+
+```yaml
+# src/otel-collector/otelcol-config.yml
+hostmetrics:
+  root_path: /hostfs
+  scrapers:
+    cpu:
+      metrics:
+        system.cpu.utilization:
+          enabled: true
+        system.cpu.logical.count:
+          enabled: true
+    memory:
+      metrics:
+        system.memory.utilization:
+          enabled: true
+        system.memory.limit:
+          enabled: true
+    paging:
+      metrics:
+        system.paging.usage:
+          enabled: true
+    system:
+      metrics:
+        system.uptime:
+          enabled: true
+```
+
+## Metrics pipeline
+
+```
+Application services ──OTLP gRPC──┐
+spanmetrics connector ─────────────┤
+docker_stats                        ├─ OTel Collector ──OTLP HTTP──► Prometheus
+hostmetrics / nginx                 │   (processors:                  :9090/api/v1/otlp
+kafkametrics / postgresql / redis ──┘   resourcedetection,
+                                        memory_limiter)
+```

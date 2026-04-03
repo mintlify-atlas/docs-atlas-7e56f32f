@@ -1,0 +1,300 @@
+---
+title: "Contributing Guide"
+description: "How to contribute to the OpenTelemetry Demo (Astronomy Shop) — setting up your environment, running tests, and getting your pull request merged."
+---
+
+Welcome to the OpenTelemetry Demo repository. Whether you're fixing a bug, improving documentation, or adding a new feature, we value your contribution.
+
+Before getting started, review the [OpenTelemetry Contributor Guide](https://github.com/open-telemetry/community/blob/main/guides/contributor/README.md) for details on code attribution and best practices.
+
+<Tip>
+  Join the **#otel-community-demo** channel on CNCF Slack at [cloud-native.slack.com](https://cloud-native.slack.com/archives/C03B4CWV4DA) to connect with maintainers, ask questions, and get help with your contribution.
+</Tip>
+
+## Before You Start
+
+### Join a SIG Call
+
+The demo has a dedicated Special Interest Group (SIG). Meetings are held **every other Wednesday at 8:00 PT**. Check the [OpenTelemetry Community Calendar](https://github.com/open-telemetry/community?tab=readme-ov-file#special-interest-groups) for specific dates and Zoom links.
+
+[Public meeting notes](https://docs.google.com/document/d/16f-JOjKzLgWxULRxY8TmpM_FjlI1sthvKurnqFz9x98/edit) from past meetings are available. Request edit access in the Slack channel.
+
+### Sign the CLA
+
+Before your first contribution can be merged, you must sign the [CNCF Contributor License Agreement (CLA)](https://identity.linuxfoundation.org/projects/cncf). This is a one-time requirement per contributor.
+
+### Find a Mentor (Buddy System)
+
+New contributors are encouraged to find a buddy — an experienced contributor who can provide context, review PRs, and help get changes merged.
+
+1. Create a [CNCF Slack account](https://slack.cncf.io/) and join the [#otel-community-demo](https://app.slack.com/client/T08PSQ7BQ/C03B4CWV4DA) channel.
+2. Post an introduction explaining what area you're interested in. Check issues labeled [help wanted](https://github.com/open-telemetry/opentelemetry-demo/labels/help%20wanted).
+3. A maintainer will match you with a buddy who has experience in that area.
+
+Buddies are committed to responding during their normal contribution hours, though not available 24/7.
+
+---
+
+## Setting Up Your Development Environment
+
+### Prerequisites
+
+Ensure the following tools are installed before cloning the repository:
+
+| Tool | Version |
+|---|---|
+| [Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git) | Any recent version |
+| [Make](https://www.gnu.org/software/make/) | Any recent version |
+| [Docker](https://www.docker.com/get-started/) | Any recent version |
+| [Docker Compose](https://docs.docker.com/compose/install/#install-compose) | v2.0.0+ |
+
+### Clone the Repository
+
+```bash
+git clone https://github.com/open-telemetry/opentelemetry-demo.git
+cd opentelemetry-demo/
+```
+
+### Start the Demo
+
+```bash
+make start
+```
+
+This builds all service images and starts all containers in detached mode. Once running, visit:
+
+- **Webstore**: [http://localhost:8080/](http://localhost:8080/)
+- **Jaeger UI**: [http://localhost:8080/jaeger/ui/](http://localhost:8080/jaeger/ui/)
+- **Grafana**: [http://localhost:8080/grafana/](http://localhost:8080/grafana/)
+- **Feature Flags UI**: [http://localhost:8080/feature/](http://localhost:8080/feature/)
+- **Load Generator UI**: [http://localhost:8080/loadgen/](http://localhost:8080/loadgen/)
+
+---
+
+## Available Makefile Targets
+
+<AccordionGroup>
+  <Accordion title="Start / Stop / Restart">
+    | Target | Description |
+    |---|---|
+    | `make start` | Build and start all services in detached mode |
+    | `make stop` | Stop all containers and remove orphans and volumes |
+    | `make restart service=<name>` | Restart a single named service |
+    | `make redeploy service=<name>` | Rebuild and restart a single named service |
+    | `make start-minimal` | Start a minimal subset of services |
+  </Accordion>
+
+  <Accordion title="Testing">
+    | Target | Description |
+    |---|---|
+    | `make run-tests` | Run frontend tests and trace-based tests |
+    | `make run-tracetesting` | Run only trace-based tests (optionally scoped with `SERVICES_TO_TEST`) |
+  </Accordion>
+
+  <Accordion title="Build">
+    | Target | Description |
+    |---|---|
+    | `make build` | Build all Docker images |
+    | `make build-and-push` | Build and push images to the registry |
+    | `make create-multiplatform-builder` | Create a `buildx` builder for multi-platform builds |
+    | `make build-multiplatform` | Build `linux/amd64` and `linux/arm64` images |
+    | `make build-multiplatform-and-push` | Build and push multi-platform images |
+    | `make clean-images` | Remove locally built demo images |
+  </Accordion>
+
+  <Accordion title="Code Generation & Linting">
+    | Target | Description |
+    |---|---|
+    | `make generate-protobuf` | Regenerate protobuf bindings via `ide-gen-proto.sh` |
+    | `make docker-generate-protobuf` | Regenerate protobuf bindings inside Docker |
+    | `make generate-kubernetes-manifests` | Regenerate the Helm-derived Kubernetes manifest |
+    | `make markdownlint` | Lint all Markdown files with `markdownlint-cli` |
+    | `make misspell` | Check all Markdown files for spelling errors |
+    | `make misspell-correction` | Auto-fix spelling errors |
+    | `make yamllint` | Lint all YAML files |
+    | `make checklicense` | Verify Apache 2.0 license headers |
+    | `make addlicense` | Add missing license headers |
+    | `make checklinks` | Check for broken links using `linkspector` |
+    | `make check` | Run all checks in sequence |
+    | `make fix` | Run all auto-fix targets |
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Running Tests
+
+```bash
+make run-tests
+```
+
+This runs two test suites via Docker Compose:
+
+1. **Frontend tests** — end-to-end browser tests
+2. **Trace-based tests** — assertions against spans using Tracetest
+
+To run only the trace-based tests for specific services:
+
+```bash
+make run-tracetesting SERVICES_TO_TEST="checkout cart"
+```
+
+---
+
+## Checking Links and Markdown Lint
+
+Run the full suite of documentation quality checks:
+
+```bash
+# Spell check all Markdown files
+make misspell
+
+# Lint all Markdown files
+make markdownlint
+
+# Check for broken links
+make checklinks
+
+# Run all checks at once
+make check
+```
+
+To auto-correct spelling errors:
+
+```bash
+make misspell-correction
+```
+
+---
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Docker daemon is not running">
+    **Error:** `Error response from daemon: Docker daemon is not running.`
+
+    - **Windows/macOS**: Open Docker Desktop and ensure it is running.
+    - **Linux**: Check status and start if needed:
+
+    ```bash
+    systemctl status docker
+    sudo systemctl start docker
+    ```
+  </Accordion>
+
+  <Accordion title="Gradle issues on Windows">
+    If you encounter Gradle issues with the Ad service, run:
+
+    ```bash
+    cd src/ad/
+    ./gradlew installDist
+    ./gradlew wrapper --gradle-version 7.4.2
+    ```
+  </Accordion>
+
+  <Accordion title="Docker build cache issues">
+    While developing you may encounter stale cache issues. To clear all unused Docker data:
+
+    ```bash
+    docker system prune -a
+    ```
+
+    This removes all unused images, containers, volumes, and networks. Use with caution.
+  </Accordion>
+
+  <Accordion title="Debugging running containers">
+    Check running containers:
+
+    ```bash
+    docker ps
+    ```
+
+    View logs for a specific container:
+
+    ```bash
+    docker logs <container_id>
+    ```
+
+    Restart all containers:
+
+    ```bash
+    docker compose restart
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Pull Request Process
+
+<Steps>
+  <Step title="Fork and clone">
+    Fork the repository to your **personal** GitHub account (not a corporate/enterprise account — PRs from protected forks will not be accepted). Then clone the upstream repo:
+
+    ```bash
+    git clone https://github.com/open-telemetry/opentelemetry-demo.git
+    cd opentelemetry-demo
+    ```
+
+    Add your fork as a remote:
+
+    ```bash
+    git remote add fork https://github.com/YOUR_GITHUB_USERNAME/opentelemetry-demo.git
+    ```
+  </Step>
+
+  <Step title="Create a branch and make changes">
+    ```bash
+    git checkout -b feature
+    # make your changes
+    docker compose up -d --build  # verify changes locally
+    git add my/changed/files
+    git commit -m "short description of the change"
+    git push fork feature
+    ```
+  </Step>
+
+  <Step title="Open a pull request">
+    Open a PR against the main `opentelemetry-demo` repository. Follow these guidelines:
+
+    - Mark the PR as **draft** if it is not ready for review.
+    - Ensure the CLA is signed and all CI checks pass.
+    - Submit small, focused PRs addressing a single concern.
+    - Write a clear summary that explains the change and why it was made.
+    - Include usage examples or benchmark comparisons where applicable.
+    - Update the relevant [documentation](https://opentelemetry.io/docs/demo/) and `CHANGELOG.md`.
+  </Step>
+
+  <Step title="Receive a review">
+    A PR is **ready to merge** when:
+
+    - It has approval from a project Approver or Maintainer.
+    - Major feedback is resolved.
+    - It has been open for at least one working day (trivial changes such as typo fixes may be merged sooner).
+    - Documentation and the changelog have been updated.
+  </Step>
+</Steps>
+
+---
+
+## Multi-platform Builds
+
+Building for multiple CPU architectures requires Docker Buildx and `containerd` image storage.
+
+```bash
+# Create a multi-platform builder (parallelism limited to 4 via buildkitd.toml)
+make create-multiplatform-builder
+
+# Build linux/amd64 and linux/arm64 images locally
+make build-multiplatform
+
+# Build and push multi-platform images
+# Set IMAGE_NAME in .env.override first
+make build-multiplatform-and-push
+```
+
+---
+
+## Keeping Documentation Up to Date
+
+When making changes to any service or feature, update the related documentation. Most documentation lives on the [OpenTelemetry website under Demo docs](https://opentelemetry.io/docs/demo/).

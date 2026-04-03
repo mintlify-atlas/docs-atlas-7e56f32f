@@ -1,0 +1,142 @@
+---
+title: "OpenSearch"
+description: "Log storage backend for the OpenTelemetry Demo. OpenSearch receives structured logs from the OTel Collector and makes them queryable through Grafana using PPL or Lucene queries."
+---
+
+OpenSearch is the log backend for the Astronomy Shop demo. All structured log records emitted by demo services flow through the OTel Collector and are stored in a daily-rotated index that Grafana queries via the OpenSearch data source.
+
+<Note>
+  TLS is disabled in the demo environment. The OTel Collector connects to OpenSearch over plain HTTP with `insecure: true`. Do not use this configuration in production.
+</Note>
+
+## Architecture
+
+```
+Demo services (OTLP logs) → OTel Collector (logs pipeline) → OpenSearch (:9200)
+                                                                    ↓
+                                                         Grafana (OpenSearch data source)
+```
+
+The OTel Collector is configured with the `opensearch` exporter:
+
+```yaml
+exporters:
+  opensearch:
+    logs_index: otel-logs
+    logs_index_time_format: "yyyy-MM-dd"
+    http:
+      endpoint: "http://opensearch:9200"
+      tls:
+        insecure: true
+    sending_queue:
+      num_consumers: 10
+      queue_size: 1000
+      batch:
+```
+
+The logs pipeline routes all OTLP log records to OpenSearch after resource detection:
+
+```yaml
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [resourcedetection, memory_limiter]
+      exporters: [opensearch, debug]
+```
+
+## Index naming
+
+Logs are written to daily indices with the pattern `otel-logs-yyyy-MM-dd`. For example, logs generated on April 3 2026 are stored in `otel-logs-2026-04-03`.
+
+The Grafana OpenSearch data source uses the wildcard pattern `otel-logs-*` to query across all daily indices:
+
+```yaml
+datasources:
+  - name: OpenSearch
+    uid: webstore-logs
+    type: grafana-opensearch-datasource
+    url: http://opensearch:9200/
+    jsonData:
+      database: otel-logs-*
+      flavor: opensearch
+      logLevelField: severity.text.keyword
+      logMessageField: body
+      timeField: observedTimestamp
+      version: 3.5.0
+      pplEnabled: true
+```
+
+## Log record fields
+
+Each log record stored in OpenSearch contains the following fields derived from the OTel log data model:
+
+| Field | Description |
+|---|---|
+| `observedTimestamp` | Timestamp used for time-series ordering in Grafana |
+| `body` | Log message text (the `logMessageField` in Grafana) |
+| `severity.text` | Severity string such as `INFO`, `WARN`, `ERROR` |
+| `severity.text.keyword` | Keyword variant used for filtering and aggregation (the `logLevelField` in Grafana) |
+| `traceId` | Trace ID of the active span when the log was emitted |
+| `spanId` | Span ID of the active span when the log was emitted |
+| `resource.service.name` | Name of the service that emitted the log |
+| `resource.*` | All other resource attributes detected by the `resourcedetection` processor |
+
+## Trace correlation
+
+Every log record that is emitted within an active span includes the `traceId` and `spanId` fields. This enables bidirectional navigation between logs and traces:
+
+- **Logs → traces**: In Grafana's OpenSearch data source, click a log row to see its trace ID, then follow the link to Jaeger.
+- **Traces → logs**: The Jaeger data source in Grafana is configured with a custom trace-to-logs query:
+
+```
+traceId:"${__trace.traceId}" AND spanId:"${__span.spanId}"
+```
+
+This query, combined with a ±20-minute time shift around the span's start and end time, retrieves log lines that were recorded during the span's execution.
+
+## Querying logs in Grafana
+
+<Steps>
+  <Step title="Open the Explore view">
+    In Grafana, click the compass icon in the left sidebar to open **Explore**. Select the **OpenSearch** data source (UID `webstore-logs`) from the data source picker.
+  </Step>
+  <Step title="Filter by service">
+    Use a Lucene query to filter logs by service name:
+
+    ```
+    resource.service.name: "checkoutservice"
+    ```
+
+    Or use PPL (Piped Processing Language):
+
+    ```sql
+    source = otel-logs-* | where resource.service.name = 'checkoutservice'
+    ```
+  </Step>
+  <Step title="Filter by severity">
+    To see only error-level logs:
+
+    ```
+    severity.text: "ERROR"
+    ```
+  </Step>
+  <Step title="Correlate with a trace ID">
+    If you have a trace ID from Jaeger, search for all log lines associated with that trace:
+
+    ```
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736"
+    ```
+  </Step>
+</Steps>
+
+## OpenSearch setup
+
+The demo builds a custom OpenSearch image (`src/opensearch/Dockerfile`) that removes unnecessary plugins to reduce startup time and memory consumption. The plugins retained for core functionality are:
+
+- `opensearch-security` — authentication (disabled via environment variable in the demo)
+- `opensearch-index-management` — index lifecycle management for the daily log rotation
+- `opensearch-sql` — SQL and PPL query support used by the Grafana data source
+- `opensearch-job-scheduler` — internal task scheduling
+
+Security is disabled at runtime via the `DISABLE_INSTALL_DEMO_CONFIG` and `DISABLE_SECURITY_PLUGIN` environment variables set in `docker-compose.yml`, which allows the demo to connect without TLS or credentials.

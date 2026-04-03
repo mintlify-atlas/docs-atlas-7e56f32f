@@ -1,0 +1,98 @@
+---
+title: "Jaeger"
+description: "Distributed tracing backend for the OpenTelemetry Demo. Jaeger receives traces from the OTel Collector and provides a UI for searching, filtering, and visualizing trace data."
+---
+
+Jaeger is the distributed tracing backend used in the Astronomy Shop demo. The OTel Collector forwards all trace spans to Jaeger over OTLP gRPC, where they are stored and made available for exploration through the Jaeger UI.
+
+## Access
+
+Open the Jaeger UI at [http://localhost:8080/jaeger/ui](http://localhost:8080/jaeger/ui).
+
+No credentials are required. The UI is served through the frontend proxy at the `/jaeger/ui` path.
+
+## Architecture
+
+Traces flow through the following pipeline:
+
+```
+Demo services → OTel Collector (OTLP gRPC/HTTP) → Jaeger (OTLP gRPC, port 4317)
+```
+
+The OTel Collector is configured with the `otlp_grpc/jaeger` exporter:
+
+```yaml
+exporters:
+  otlp_grpc/jaeger:
+    endpoint: "jaeger:4317"
+    tls:
+      insecure: true
+```
+
+The collector's trace pipeline routes spans to Jaeger after resource detection and span sanitization:
+
+```yaml
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resourcedetection, memory_limiter, transform/sanitize_spans]
+      exporters: [otlp_grpc/jaeger, debug, spanmetrics]
+```
+
+## Using the Jaeger UI
+
+<Steps>
+  <Step title="Select a service">
+    Open the **Search** tab. Use the **Service** dropdown to select a service such as `frontend`, `checkoutservice`, or `recommendationservice`. Every service in the demo that emits traces appears in this list.
+  </Step>
+  <Step title="Set the time range">
+    Use the **Lookback** selector to set the time window. For active traffic, **Last 15 minutes** or **Last 1 hour** is usually sufficient.
+  </Step>
+  <Step title="Filter by operation or tags">
+    Optionally enter an **Operation** name to narrow results to a single RPC or HTTP endpoint. Use the **Tags** field to filter by span attributes, for example:
+
+    ```
+    http.status_code=500
+    ```
+
+    or
+
+    ```
+    error=true
+    ```
+  </Step>
+  <Step title="Run the search">
+    Click **Find Traces**. Results appear as a timeline of trace dots. Each dot represents one trace; the vertical axis shows duration and the horizontal axis shows time.
+  </Step>
+  <Step title="Inspect a trace">
+    Click any trace to open the waterfall diagram. Each row is a span. Spans are colored by service and indented to show parent-child relationships. Click a span to expand its attributes, events, and process tags.
+  </Step>
+</Steps>
+
+<Tip>
+  To find failures quickly, set **Tags** to `error=true` before running the search. This returns only traces that contain at least one span with an error status, letting you jump straight to problematic requests.
+</Tip>
+
+## Use cases in the demo
+
+<CardGroup cols={2}>
+  <Card title="Follow a checkout request" icon="route">
+    Select the `frontend` service and search for the `POST /api/checkout` operation. A single checkout trace spans 8 or more services including `cartservice`, `paymentservice`, `emailservice`, and `shippingservice`.
+  </Card>
+  <Card title="Find error spans" icon="circle-x">
+    Filter by `error=true` on any service. Error spans appear highlighted in red in the waterfall view. Expand the span to read the exception message and stack trace recorded as span events.
+  </Card>
+  <Card title="Identify slow spans" icon="clock">
+    Sort search results by **Longest First**. Open a long-running trace and look for spans whose duration bar extends well beyond their siblings. This reveals where latency is concentrated across the call graph.
+  </Card>
+  <Card title="Observe feature flag effects" icon="flag">
+    The demo uses feature flags to inject failures. When a flag is enabled (for example, to simulate a payment failure), the affected service records an error span with a descriptive message. Search by service and `error=true` to observe the effect.
+  </Card>
+</CardGroup>
+
+## Trace correlation with Grafana
+
+Jaeger is also available as a data source inside Grafana. Metric panels that display exemplar data include a **View in Jaeger UI** link next to each exemplar point. Clicking that link opens the corresponding trace directly in Jaeger without leaving the Grafana dashboard.
+
+The Grafana data source is configured at `http://jaeger:16686/jaeger/ui` with trace-to-logs correlation that surfaces related OpenSearch log entries for the same trace ID and span ID.
